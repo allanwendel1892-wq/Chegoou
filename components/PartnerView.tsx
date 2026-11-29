@@ -1899,6 +1899,38 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   const [savingSettings, setSavingSettings] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
 
+  // --- ESTIMATIVA DE TEMPO (salva em companies.estimativaTempo, tipo text) ---
+  const [estimativaInput, setEstimativaInput] = useState<string>(String((company as any).estimativaTempo ?? ''));
+  const [savingEstimativa, setSavingEstimativa] = useState(false);
+  const [estimativaSaved, setEstimativaSaved] = useState(false);
+
+  // Sincroniza o campo quando o valor vindo do banco/pai mudar
+  useEffect(() => {
+      setEstimativaInput(String((company as any).estimativaTempo ?? ''));
+  }, [(company as any).estimativaTempo]);
+
+  const handleSaveEstimativa = async () => {
+      const value = estimativaInput.trim();
+      setSavingEstimativa(true);
+      try {
+          const { error } = await supabase
+              .from('companies')
+              .update({ estimativaTempo: value })
+              .eq('id', company.id);
+          if (error) throw error;
+
+          // Atualiza o estado local/pai para refletir imediatamente
+          updateCompany({ estimativaTempo: value } as any);
+          setEstimativaSaved(true);
+          setTimeout(() => setEstimativaSaved(false), 2000);
+      } catch (e: any) {
+          console.error('Erro ao salvar estimativaTempo:', e);
+          alert('Erro ao salvar estimativa de tempo: ' + (e.message || 'tente novamente.'));
+      } finally {
+          setSavingEstimativa(false);
+      }
+  };
+
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>, onSuccess: (base64: string) => void) => {
       const file = e.target.files?.[0];
       if (file) {
@@ -2767,7 +2799,36 @@ delete updated.mapLink;
                              <h2 className="text-2xl font-bold text-gray-800">Gestão de Pedidos</h2>
                             <p className="text-gray-500"></p>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex gap-2 flex-wrap justify-end">
+                             <div
+                                 className="px-4 py-2 bg-white rounded-lg border border-gray-200 flex items-center gap-3"
+                                 title="Estimativa de tempo (em minutos) exibida para os clientes sobre a saída dos pedidos"
+                             >
+                                 <div className="bg-orange-50 p-2 rounded-lg"><Clock className="w-5 h-5 text-orange-600" /></div>
+                                 <div>
+                                     <p className="text-[10px] font-bold text-gray-400 uppercase leading-none">Estimativa de saída</p>
+                                     <div className="flex items-center gap-1.5 mt-1">
+                                         <input
+                                             type="text"
+                                             inputMode="numeric"
+                                             value={estimativaInput}
+                                             onChange={e => { setEstimativaInput(e.target.value); setEstimativaSaved(false); }}
+                                             onKeyDown={e => e.key === 'Enter' && handleSaveEstimativa()}
+                                             placeholder="Ex: 40"
+                                             className="w-20 border border-gray-200 rounded-lg px-2 py-1 text-sm font-bold outline-none focus:ring-2 focus:ring-orange-300"
+                                         />
+                                         <span className="text-xs text-gray-400 font-medium">min</span>
+                                         <button
+                                             onClick={handleSaveEstimativa}
+                                             disabled={savingEstimativa}
+                                             className={`px-3 py-1 rounded-lg text-xs font-bold text-white transition-colors flex items-center gap-1 disabled:opacity-50 ${estimativaSaved ? 'bg-green-600' : 'bg-gray-900 hover:bg-black'}`}
+                                         >
+                                             {savingEstimativa ? <Loader2 className="w-3 h-3 animate-spin" /> : estimativaSaved ? <Check className="w-3 h-3" /> : null}
+                                             {estimativaSaved ? 'Salvo' : 'Salvar'}
+                                         </button>
+                                     </div>
+                                 </div>
+                             </div>
                              <div
                                  className="px-4 py-2 bg-white rounded-lg border border-gray-200 flex items-center gap-3"
                                  title="Média do tempo entre o pedido e o status Concluído, apenas pedidos de ENTREGA concluídos hoje neste restaurante"
