@@ -6,7 +6,7 @@ import {
     ShoppingBag, MapPin, Bike, Clock, ChevronRight, ChevronLeft,
     X, CheckCircle, Store, DollarSign, CreditCard, QrCode, Loader2, 
     User, Truck, AlertTriangle, Search, RefreshCw, Copy, Utensils, 
-    BookOpen, Menu, Check, Package, Ticket, Percent
+    BookOpen, Menu, Check, Package, Ticket, Percent, Info
 } from 'lucide-react';
 import { supabase } from '../services/supabaseClient';
 
@@ -127,6 +127,50 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
         if (mode === 'pickup') setDeliveryMethod('pickup');
         else if (mode === 'delivery') setDeliveryMethod('delivery');
     }, [(company as any).delivery_mode]);
+    // --- AVISO FLUTUANTE DE RESTRIÇÃO DE PEDIDOS ---
+    // Aparece quando o restaurante limita o tipo de atendimento (ex: somente retirada).
+    // Ao clicar, some. A chave inclui o modo, então se a restrição mudar, o aviso volta.
+    const [dismissedNoticeKey, setDismissedNoticeKey] = useState<string | null>(null);
+
+    const restrictionNotice = useMemo(() => {
+        const mode = (company as any).delivery_mode;
+        if (mode === 'pickup') {
+            return {
+                key: `${company.id}:pickup`,
+                title: 'Atendimento somente para retirada',
+                text: 'No momento o restaurante não está fazendo entregas. Você pode fazer seu pedido e retirar no local.',
+                Icon: Store,
+            };
+        }
+        if (mode === 'delivery') {
+            return {
+                key: `${company.id}:delivery`,
+                title: 'Atendimento somente para entrega',
+                text: 'No momento o restaurante não está aceitando retirada no local. Seu pedido será entregue no endereço informado.',
+                Icon: Bike,
+            };
+        }
+        return null;
+    }, [company.id, (company as any).delivery_mode]);
+
+    useEffect(() => {
+        if (!restrictionNotice) return;
+        try {
+            const saved = sessionStorage.getItem('@MenuApp:dismissedNotice');
+            if (saved) setDismissedNoticeKey(saved);
+        } catch (e) { /* storage indisponível: o aviso apenas reaparece */ }
+    }, [restrictionNotice?.key]);
+
+    const handleDismissNotice = () => {
+        if (!restrictionNotice) return;
+        setDismissedNoticeKey(restrictionNotice.key);
+        try {
+            sessionStorage.setItem('@MenuApp:dismissedNotice', restrictionNotice.key);
+        } catch (e) { /* ignora */ }
+    };
+
+    const showRestrictionNotice = !!restrictionNotice && dismissedNoticeKey !== restrictionNotice.key;
+
     const [street, setStreet] = useState('');
     const [number, setNumber] = useState('');
     const [complement, setComplement] = useState('');
@@ -505,6 +549,62 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
 
     return (
         <div className="pb-32 bg-gray-50 min-h-screen font-sans relative">
+
+            {/* AVISO FLUTUANTE DE RESTRIÇÃO DE PEDIDOS */}
+            {showRestrictionNotice && restrictionNotice && (
+                <>
+                    <style>{`
+                        @keyframes noticeSlideIn {
+                            0% { opacity: 0; transform: translateY(-24px) scale(0.96); }
+                            100% { opacity: 1; transform: translateY(0) scale(1); }
+                        }
+                        @keyframes noticePulse {
+                            0%, 100% { box-shadow: 0 0 0 0 rgba(245, 158, 11, 0.35); }
+                            50% { box-shadow: 0 0 0 8px rgba(245, 158, 11, 0); }
+                        }
+                    `}</style>
+                    <div className="fixed top-0 left-0 right-0 z-[70] px-4 pt-4 flex justify-center pointer-events-none">
+                        <div
+                            role="alertdialog"
+                            aria-live="assertive"
+                            aria-label={restrictionNotice.title}
+                            onClick={handleDismissNotice}
+                            className="pointer-events-auto cursor-pointer w-full max-w-md bg-white rounded-2xl border border-amber-200 shadow-[0_12px_40px_rgba(0,0,0,0.18)] overflow-hidden"
+                            style={{ animation: 'noticeSlideIn 0.4s ease-out both' }}
+                        >
+                            <div className="h-1.5 bg-gradient-to-r from-amber-400 to-orange-500" />
+                            <div className="p-4 flex gap-3 items-start">
+                                <div
+                                    className="w-11 h-11 rounded-full bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0"
+                                    style={{ animation: 'noticePulse 2s ease-in-out infinite' }}
+                                >
+                                    <restrictionNotice.Icon className="w-5 h-5 text-amber-600" />
+                                </div>
+                                <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-1.5 text-[10px] font-bold text-amber-600 uppercase tracking-wider mb-0.5">
+                                        <Info className="w-3 h-3" /> Aviso do restaurante
+                                    </div>
+                                    <h3 className="font-bold text-gray-900 text-sm leading-snug">{restrictionNotice.title}</h3>
+                                    <p className="text-xs text-gray-600 mt-1 leading-relaxed">{restrictionNotice.text}</p>
+                                    <button
+                                        onClick={(e) => { e.stopPropagation(); handleDismissNotice(); }}
+                                        className="mt-3 bg-gray-900 hover:bg-black text-white text-xs font-bold px-4 py-2 rounded-lg transition-colors"
+                                    >
+                                        Entendi
+                                    </button>
+                                </div>
+                                <button
+                                    onClick={(e) => { e.stopPropagation(); handleDismissNotice(); }}
+                                    aria-label="Fechar aviso"
+                                    className="p-1.5 rounded-full text-gray-400 hover:bg-gray-100 hover:text-gray-600 transition-colors shrink-0"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                </>
+            )}
             
             {/* BOTÃO FLUTUANTE DE ACOMPANHAR PEDIDO */}
             <button 
