@@ -138,7 +138,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
             return {
                 key: `${company.id}:pickup`,
                 title: 'Atendimento somente para retirada',
-                text: 'No momento o restaurante não está fazendo entregas. Você pode fazer seu pedido e retirar no local.',
+                text: 'No momento, estamos com uma demanda muito alta e, por isso, as entregas estão temporariamente suspensas. Você pode fazer seu pedido e retirar no local ou aguardar até normalizarmos as entregas. Agradecemos pela compreensão! ❤️',
                 Icon: Store,
             };
         }
@@ -146,8 +146,8 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
             return {
                 key: `${company.id}:delivery`,
                 title: 'Atendimento somente para entrega',
-                text: 'No momento o restaurante não está aceitando retirada no local. Seu pedido será entregue no endereço informado.',
-                Icon: Bike,
+                text: 'No momento, não estamos trabalhando com retirada no local. Seu pedido será entregue no endereço informado. Agradecemos pela compreensão! ❤️',
+                Icon: Store,
             };
         }
         return null;
