@@ -1,6 +1,7 @@
 import React, { useState, useMemo } from 'react';
 import { Product, Company, Order, ProductOption } from '../types';
-import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight } from 'lucide-react';
+import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet } from 'lucide-react';
+import CashRegisterView from './CashRegisterView';
 
 interface POSViewProps {
     products: Product[];
@@ -18,6 +19,8 @@ interface CartItem {
 }
 
 const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) => {
+    const [activeTab, setActiveTab] = useState<'pdv' | 'caixa'>('pdv');
+
     const [cart, setCart] = useState<CartItem[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
     const [selectedCategory, setSelectedCategory] = useState<string>('Todos');
@@ -213,8 +216,33 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         return selectedProduct.price + optionsTotal;
     };
 
+    const handleChangeForInput = (value: string) => {
+        setChangeFor(value === '' ? '' : Number(value));
+    };
+
     return (
-        <div className="flex flex-col md:flex-row h-[calc(100vh-4rem)] bg-gray-100 relative overflow-hidden">
+        <div className="flex flex-col h-[calc(100vh-4rem)] bg-gray-100 overflow-hidden">
+
+            {/* BARRA DE ABAS */}
+            <div className="h-14 shrink-0 bg-white border-b border-gray-200 flex items-center gap-2 px-4 z-20">
+                <button
+                    onClick={() => setActiveTab('pdv')}
+                    className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${activeTab === 'pdv' ? 'bg-gray-900 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                >
+                    <ShoppingCart className="w-4 h-4" /> PDV
+                </button>
+                <button
+                    onClick={() => setActiveTab('caixa')}
+                    className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${activeTab === 'caixa' ? 'bg-gray-900 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                >
+                    <Wallet className="w-4 h-4" /> Caixa
+                </button>
+            </div>
+
+            {activeTab === 'caixa' ? (
+                <CashRegisterView company={company} />
+            ) : (
+        <div className="flex flex-col md:flex-row flex-1 min-h-0 bg-gray-100 relative overflow-hidden">
             
             <div className="flex-1 flex flex-col overflow-hidden">
                 <div className="bg-white p-4 border-b border-gray-200 shadow-sm z-10">
@@ -355,7 +383,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                     
                                     {paymentMethod === 'cash' && (
                                         <div className="mt-3">
-                                            <input type="number" value={changeFor} onChange={e => setChangeFor(e.target.value)} placeholder="Troco para? (Ex: 100)" className="w-full px-3 py-2 bg-gray-50 border border-green-200 rounded-lg text-sm outline-none focus:border-green-500"/>
+                                            <input type="number" value={changeFor} onChange={e => handleChangeForInput(e.target.value)} placeholder="Troco para? (Ex: 100)" className="w-full px-3 py-2 bg-gray-50 border border-green-200 rounded-lg text-sm outline-none focus:border-green-500"/>
                                         </div>
                                     )}
                                 </div>
@@ -442,7 +470,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 </div>
                                 {paymentMethod === 'cash' && (
                                     <div className="mt-3">
-                                        <input type="number" value={changeFor} onChange={e => setChangeFor(e.target.value)} placeholder="Troco para? (Ex: 100)" className="w-full px-3 py-2 bg-gray-50 border border-green-200 rounded-lg text-sm outline-none focus:border-green-500"/>
+                                        <input type="number" value={changeFor} onChange={e => handleChangeForInput(e.target.value)} placeholder="Troco para? (Ex: 100)" className="w-full px-3 py-2 bg-gray-50 border border-green-200 rounded-lg text-sm outline-none focus:border-green-500"/>
                                     </div>
                                 )}
                             </div>
@@ -541,6 +569,8 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                         </div>
                     </div>
                 </div>
+            )}
+        </div>
             )}
         </div>
     );
