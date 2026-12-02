@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Company } from '../types';
-import { supabase } from '../services/supabase'; // <-- AJUSTE para o caminho do seu client
+import { supabase } from '../services/supabaseClient';
 import { Wallet, Lock, Unlock, Printer, RefreshCw, Banknote, CreditCard, AlertTriangle, CheckCircle2 } from 'lucide-react';
 
 interface CashRegisterViewProps {
