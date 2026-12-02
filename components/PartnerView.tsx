@@ -10,6 +10,7 @@ import CouponsView from './CouponsView';
 import { supabase } from '../services/supabaseClient';
 import POSView from './POSView';
 import HistoryView from './HistoryView';
+import CashFlowView from './CashFlowView';
 import InventoryView, { InventoryItem } from './InventoryView';
 import {
     PrintConfig,
@@ -2517,7 +2518,9 @@ delete updated.mapLink;
                              </div>
                         )}
                     </div>
-
+                    
+                    <CashFlowView companyId={localCompany.id} />
+                    
                     <div className="bg-blue-50 border border-blue-100 rounded-xl p-4 flex items-center gap-3">
                          <AlertCircle className="w-5 h-5 text-blue-600 shrink-0" />
                         <p className="text-sm text-blue-800 font-medium">
