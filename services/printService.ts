@@ -84,6 +84,10 @@ const printOnePrinter = async (printerName: string, html: string, copies: number
     await qz.print(config, [{ type: 'pixel', format: 'html', flavor: 'plain', data: html }]);
 };
 
+/** Imprime um HTML em UMA impressora específica (usado pela etiqueta de pedido). */
+export const printHtmlOnPrinter = (printerName: string, html: string, copies = 1) =>
+    printOnePrinter(printerName, html, copies);
+
 export interface PrintJob {
     target: PrintTarget;
     html: string;
