@@ -8,6 +8,16 @@ const escapeHtml = (text: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
 
+/**
+ * Retorna apenas o primeiro nome (até o primeiro espaço).
+ * "  Maria Marcela dos Santos Silva " -> "Maria"
+ * Se estiver vazio, usa o fallback.
+ */
+const getFirstName = (fullName: string | undefined | null, fallback = 'CLIENTE'): string => {
+  const first = (fullName ?? '').trim().split(/\s+/)[0];
+  return first || fallback;
+};
+
 const waitForImages = (doc: Document, timeoutMs = 4500): Promise<void> => {
   const images = Array.from(doc.images);
   if (images.length === 0) return Promise.resolve();
@@ -42,7 +52,8 @@ const waitForImages = (doc: Document, timeoutMs = 4500): Promise<void> => {
 
 export const printOrderLabel = async (company: Company, order: Order): Promise<void> => {
   const restaurantName = escapeHtml((company.name || 'RESTAURANTE').trim().toUpperCase());
-  const customerName = escapeHtml((order.customerName || 'CLIENTE').trim().toUpperCase());
+  // Apenas o primeiro nome do cliente, para evitar etiquetas com nomes gigantes
+  const customerName = escapeHtml(getFirstName(order.customerName).toUpperCase());
   const slogan = escapeHtml(
     (company.description || 'A qualidade que você espera. Com o carinho que você merece!!').trim()
   );
