@@ -8,7 +8,7 @@ const escapeHtml = (text: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
 
-const waitForImages = (doc: Document, timeoutMs = 4000): Promise<void> => {
+const waitForImages = (doc: Document, timeoutMs = 4500): Promise<void> => {
   const images = Array.from(doc.images);
   if (images.length === 0) return Promise.resolve();
 
@@ -41,6 +41,7 @@ const waitForImages = (doc: Document, timeoutMs = 4000): Promise<void> => {
 };
 
 export const printOrderLabel = async (company: Company, order: Order): Promise<void> => {
+  const restaurantName = escapeHtml((company.name || 'RESTAURANTE').trim().toUpperCase());
   const customerName = escapeHtml((order.customerName || 'CLIENTE').trim().toUpperCase());
   const slogan = escapeHtml(
     (company.description || 'A qualidade que você espera. Com o carinho que você merece!!').trim()
@@ -49,12 +50,14 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
 
   const logoHtml = logoUrl
     ? `
-      <div class="logo-wrapper">
-        <img
-          src="${escapeHtml(logoUrl)}"
-          alt="${escapeHtml(company.name || 'Logo')}"
-          onerror="this.parentElement.style.display='none'"
-        />
+      <div class="brand-medallion">
+        <div class="brand-medallion-inner">
+          <img
+            src="${escapeHtml(logoUrl)}"
+            alt="${restaurantName}"
+            onerror="this.closest('.brand-medallion').style.display='none'"
+          />
+        </div>
       </div>
     `
     : '';
@@ -68,81 +71,189 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
         <style>
           * {
             box-sizing: border-box;
+            -webkit-print-color-adjust: exact !important;
+            print-color-adjust: exact !important;
           }
+
           body {
-            font-family: Arial, Helvetica, sans-serif;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
             width: 80mm;
             margin: 0;
-            padding: 12px 10px;
+            padding: 6mm 5mm;
+            background: #ffffff;
             color: #000000;
             text-align: center;
           }
-          .subtitle {
-            font-size: 13px;
-            letter-spacing: 3px;
+
+          .label-sheet {
+            width: 100%;
+            border-top: 2.5px solid #000000;
+            border-bottom: 2.5px solid #000000;
+            padding: 12px 2px 14px 2px;
+            break-inside: avoid;
+            page-break-inside: avoid;
+          }
+
+          /* 1. TOPO: Identidade da Loja + Selo Pedido Especial */
+          .header {
+            padding-bottom: 12px;
+            border-bottom: 1px solid #000000;
+          }
+
+          .restaurant-name {
+            font-size: 16px;
+            font-weight: 900;
+            letter-spacing: 0.14em;
+            line-height: 1.2;
+            margin: 0 0 8px 0;
+            word-break: break-word;
+          }
+
+          .special-badge {
+            display: inline-block;
+            background: #000000;
+            color: #ffffff;
+            font-size: 10px;
+            font-weight: 800;
+            letter-spacing: 0.22em;
+            text-transform: uppercase;
+            padding: 5px 14px;
+            border-radius: 999px;
+          }
+
+          /* 2. DESTAQUE PRINCIPAL: Cliente */
+          .recipient-block {
+            padding: 16px 0 14px 0;
+          }
+
+          .micro-label {
+            font-size: 10px;
+            font-weight: 700;
+            letter-spacing: 0.26em;
             text-transform: uppercase;
             margin: 0 0 6px 0;
           }
+
           .customer-name {
             font-size: 30px;
             font-weight: 900;
-            line-height: 1.1;
-            margin: 0 0 12px 0;
+            letter-spacing: -0.02em;
+            line-height: 1.05;
+            margin: 0;
             word-break: break-word;
           }
+
+          /* 3. ASSINATURA DA MARCA: Slogan + Medalhão da Logo */
+          .brand-block {
+            padding: 4px 0 14px 0;
+          }
+
           .slogan {
-            font-size: 15px;
-            font-weight: 800;
-            line-height: 1.3;
+            font-size: 13.5px;
+            font-weight: 700;
+            line-height: 1.35;
             margin: 0 auto 14px auto;
             max-width: 92%;
           }
-          .logo-wrapper {
-            width: 110px;
-            height: 110px;
+
+          .brand-medallion {
+            width: 108px;
+            height: 108px;
             border-radius: 50%;
             border: 2px solid #000000;
-            margin: 0 auto 14px auto;
+            padding: 3px;
+            margin: 0 auto;
+            background: #ffffff;
+          }
+
+          .brand-medallion-inner {
+            width: 100%;
+            height: 100%;
+            border-radius: 50%;
+            border: 1px solid #000000;
             overflow: hidden;
             display: flex;
             align-items: center;
             justify-content: center;
           }
-          .logo-wrapper img {
+
+          .brand-medallion-inner img {
             width: 100%;
             height: 100%;
             object-fit: cover;
             display: block;
           }
-          .divider {
-            border: 0;
-            border-top: 2px solid #000000;
-            margin: 10px 0 12px 0;
-          }
+
+          /* 4. RODAPÉ: Divisor Editorial + Mensagem de Fechamento */
           .footer {
-            font-size: 13px;
+            padding-top: 10px;
+          }
+
+          .ornament-divider {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 8px;
+            margin-bottom: 10px;
+          }
+
+          .ornament-divider span.line {
+            flex: 1;
+            height: 1px;
+            background: #000000;
+          }
+
+          .ornament-divider span.diamond {
+            font-size: 9px;
+            line-height: 1;
+          }
+
+          .thanks-text {
+            font-size: 12.5px;
             font-weight: 800;
+            letter-spacing: 0.02em;
             margin: 0;
           }
+
           @media print {
             @page {
               margin: 0;
               size: 80mm auto;
             }
+
             body {
               margin: 0;
-              padding: 8px 6px;
+              padding: 4mm 4.5mm;
             }
           }
         </style>
       </head>
       <body>
-        <p class="subtitle">PREPARADO PARA</p>
-        <h1 class="customer-name">${customerName}</h1>
-        <p class="slogan">${slogan}</p>
-        ${logoHtml}
-        <hr class="divider" />
-        <p class="footer">Obrigado por escolher a gente &#9829;</p>
+        <main class="label-sheet">
+          <header class="header">
+            <h2 class="restaurant-name">${restaurantName}</h2>
+            <div class="special-badge">&#9733; PEDIDO ESPECIAL &#9733;</div>
+          </header>
+
+          <section class="recipient-block">
+            <p class="micro-label">PREPARADO PARA</p>
+            <h1 class="customer-name">${customerName}</h1>
+          </section>
+
+          <section class="brand-block">
+            <p class="slogan">${slogan}</p>
+            ${logoHtml}
+          </section>
+
+          <footer class="footer">
+            <div class="ornament-divider">
+              <span class="line"></span>
+              <span class="diamond">&#9670;</span>
+              <span class="line"></span>
+            </div>
+            <p class="thanks-text">Obrigado por escolher a gente &#9829;</p>
+          </footer>
+        </main>
       </body>
     </html>
   `;
@@ -168,7 +279,7 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
   iframeDoc.write(htmlContent);
   iframeDoc.close();
 
-  // Aguarda a imagem online terminar de baixar e decodificar antes de abrir a impressão
+  // Mantém a espera pelo download e decodificação da logo antes de abrir a impressão
   await waitForImages(iframeDoc);
 
   const cleanup = () => {
@@ -178,7 +289,6 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
   };
 
   iframeWin.onafterprint = cleanup;
-  // Fallback caso o navegador não dispare afterprint
   setTimeout(cleanup, 60_000);
 
   iframeWin.focus();
