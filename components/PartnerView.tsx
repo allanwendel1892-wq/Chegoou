@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { Company, Product, Order, ViewState, Address, ProductGroup, ProductOption, ChatMessage, SalesHistoryItem, WithdrawalRequest, Coupon, User } from '../types';
 import { enhanceProductImage } from '../services/geminiService';
 import { Plus, Image as ImageIcon, Sparkles, Clock, MapPin, Truck, Check, X, GripVertical, Settings2, ChefHat, Utensils, DollarSign, Store, Calendar, Upload, Save, Disc, Trash2, LogOut, Layers, ChevronDown, ChevronUp, MessageCircle, Send, ArrowLeft, Edit, Loader2, Navigation, MousePointer2, Map as MapIcon, Crosshair, CheckCircle, Camera, AlertTriangle, Wand2, ShoppingBag, Bike, Wallet, XCircle, ArrowRight, Lock, Unlock, Banknote, AlertCircle, Info, MessageSquare, CreditCard, Printer, TrendingUp, Copy, Link2, StickyNote, QrCode } from 'lucide-react';
+import { printOrderLabel } from '../services/labelService';
 import { uploadProductImage, uploadCompanyImage } from '../services/imageUpload';
 import DashboardView from './DashboardView';
 import WhatsAppBotView from './WhatsAppBotView';
@@ -169,7 +170,7 @@ interface OrderCardProps {
   onClickOrder: (order: Order) => void;
   onDrop: (orderId: string, status: Order['status']) => void;
   onOpenChat: (orderId: string) => void;
-  onPrintOrder: (order: Order) => void;
+  onPrintOrder: (order: Order, mode?: 'order' | 'label') => void;
   onToggleDeliveryMethod?: (order: Order) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
 }
@@ -448,6 +449,14 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                           <Printer className="w-4 h-4" />
                       </button>
 
+                      <button
+    onClick={(e) => { e.stopPropagation(); onPrintOrder(order, 'label'); }}
+    className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
+    title="Imprimir Etiqueta de Identificação"
+>
+    <Tag className="w-4 h-4" />
+</button>
+                      
                       {onToggleDeliveryMethod && (
                           <button
                               onClick={(e) => { e.stopPropagation(); onToggleDeliveryMethod(order); }}
@@ -511,7 +520,7 @@ interface KanbanColumnProps {
   onDrop: (orderId: string, status: Order['status']) => void;
   chats: Record<string, ChatMessage[]>;
   onOpenChat: (orderId: string) => void;
-  onPrintOrder: (order: Order) => void;
+  onPrintOrder: (order: Order, mode?: 'order' | 'label') => void;
   products: Product[];
   onToggleDeliveryMethod?: (order: Order) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
@@ -1280,7 +1289,8 @@ const PartnerView: React.FC<PartnerViewProps> = ({
     setIsConfirmingStatus(false);
   };
 
-  const handlePrintOrder = useCallback((order: Order) => {
+  const handlePrintOrder = useCallback((order: Order, mode?: 'order' | 'label') => {
+    if (mode === 'label') { printOrderLabel(localCompany, order); return; }
       const itemsHtml = Array.isArray(order.items) ?
       order.items.map(item => {
           let optionsHtml = '';
@@ -1466,7 +1476,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
               alert(`Não foi possível imprimir em: ${names}.\n\nVerifique se o QZ Tray está aberto e se a impressora está ligada.`);
           }
       });
-  }, [products, company.name]);
+  }, [products, company.name, localCompany]);
 
   useEffect(() => {
     const healFinancials = async () => {
