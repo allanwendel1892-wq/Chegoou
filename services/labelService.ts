@@ -1,131 +1,186 @@
 import { Company, Order } from '../types';
-import { loadPrintConfig, printHtmlOnPrinter } from './printService';
 
-// Evita que texto digitado (nome do cliente, descrição) quebre o HTML da etiqueta
-const esc = (s: any) =>
-    String(s ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+const escapeHtml = (text: string): string =>
+  text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#039;');
 
-// Tamanho da fonte proporcional ao tamanho do texto, para nomes longos não estourarem a etiqueta
-const fit = (text: string, sizes: [number, number][], min: number) => {
-    for (const [maxLen, px] of sizes) if (text.length <= maxLen) return px;
-    return min;
+const waitForImages = (doc: Document, timeoutMs = 4000): Promise<void> => {
+  const images = Array.from(doc.images);
+  if (images.length === 0) return Promise.resolve();
+
+  const imagePromises = images.map(
+    (img) =>
+      new Promise<void>((resolve) => {
+        const finish = () => {
+          if (typeof img.decode === 'function') {
+            img.decode().then(resolve).catch(resolve);
+          } else {
+            resolve();
+          }
+        };
+
+        if (img.complete) {
+          finish();
+          return;
+        }
+
+        img.onload = finish;
+        img.onerror = () => resolve();
+      })
+  );
+
+  const timeoutPromise = new Promise<void>((resolve) => {
+    setTimeout(resolve, timeoutMs);
+  });
+
+  return Promise.race([Promise.all(imagePromises).then(() => {}), timeoutPromise]);
 };
 
-const HEART_SVG =
-    '<svg width="13" height="13" viewBox="0 0 24 24" style="vertical-align:-2px" xmlns="http://www.w3.org/2000/svg">' +
-    '<path fill="#000" d="M12 21s-7.5-4.6-9.6-9.2C.9 8.4 2.7 5 6 5c2 0 3.4 1.1 4.2 2.5C11 6.1 12.4 5 14.4 5c3.3 0 5.1 3.4 3.6 6.8C19.5 16.4 12 21 12 21z" transform="translate(0 -1)"/></svg>';
+export const printOrderLabel = async (company: Company, order: Order): Promise<void> => {
+  const customerName = escapeHtml((order.customerName || 'CLIENTE').trim().toUpperCase());
+  const slogan = escapeHtml(
+    (company.description || 'A qualidade que você espera. Com o carinho que você merece!!').trim()
+  );
+  const logoUrl = (company.logo || '').trim();
 
-/**
- * Etiqueta de identificação do pedido (papel térmico 80mm).
- * Tudo em preto sobre branco; a logo sai em escala de cinza, redonda.
- */
-export const buildOrderLabelHtml = (company: Pick<Company, 'name' | 'description' | 'logo'>, order: Pick<Order, 'customerName'>) => {
-    const title = (company.name || '').trim().toUpperCase();
-    const customer = (order.customerName || 'Cliente').trim().toUpperCase();
-    const description = (company.description || '').trim();
+  const logoHtml = logoUrl
+    ? `
+      <div class="logo-wrapper">
+        <img
+          src="${escapeHtml(logoUrl)}"
+          alt="${escapeHtml(company.name || 'Logo')}"
+          onerror="this.parentElement.style.display='none'"
+        />
+      </div>
+    `
+    : '';
 
-    const titlePx = fit(title, [[10, 38], [16, 30], [24, 24]], 19);
-    const namePx = fit(customer, [[12, 32], [20, 25], [30, 20]], 16);
-
-    const logoHtml = company.logo
-        ? `<div class="logo"><img src="${esc(company.logo)}" alt="" crossorigin="anonymous" /></div>`
-        : '';
-
-    return `
-<html>
-<head>
-    <meta charset="utf-8" />
-    <title>Etiqueta - ${esc(customer)}</title>
-    <style>
-        * { box-sizing: border-box; }
-        body {
+  const htmlContent = `
+    <!DOCTYPE html>
+    <html lang="pt-BR">
+      <head>
+        <meta charset="UTF-8" />
+        <title>Etiqueta #${escapeHtml(order.id.slice(-4))}</title>
+        <style>
+          * {
+            box-sizing: border-box;
+          }
+          body {
             font-family: Arial, Helvetica, sans-serif;
-            width: 72mm;
-            margin: 0 auto;
-            padding: 4mm 0;
-            color: #000;
-            background: #fff;
+            width: 80mm;
+            margin: 0;
+            padding: 12px 10px;
+            color: #000000;
             text-align: center;
-        }
-        .title    { font-size: ${titlePx}px; font-weight: 900; letter-spacing: 1px; line-height: 1.05; }
-        .special  { font-size: 12px; font-weight: 700; letter-spacing: 3px; margin-top: 6px; }
-        .rule     { border: 0; border-top: 2px solid #000; margin: 12px 0; }
-        .for      { font-size: 12px; letter-spacing: 3px; margin-top: 4px; }
-        .name     { font-size: ${namePx}px; font-weight: 900; line-height: 1.1; margin: 8px 0 10px; word-break: break-word; }
-        .desc     { font-size: 14px; font-weight: 700; line-height: 1.3; padding: 0 3mm; white-space: pre-wrap; word-break: break-word; }
-        .logo     { width: 26mm; height: 26mm; margin: 14px auto 0; border-radius: 50%; overflow: hidden; border: 2px solid #000; }
-        .logo img { width: 100%; height: 100%; object-fit: cover; display: block; filter: grayscale(1) contrast(1.5); }
-        .thanks   { font-size: 12px; font-weight: 700; margin-top: 12px; }
-        @media print {
-            @page { margin: 0; size: 80mm auto; }
-        }
-    </style>
-</head>
-<body>
-    <div class="title">${esc(title)}</div>
-    <div class="special">PEDIDO ESPECIAL</div>
-    <hr class="rule" />
-    <div class="for">PREPARADO PARA</div>
-    <div class="name">${esc(customer)}</div>
-    ${description ? `<div class="desc">${esc(description)}</div>` : ''}
-    ${logoHtml}
-    <hr class="rule" />
-    <div class="thanks">Obrigado por escolher a gente ${HEART_SVG}</div>
-</body>
-</html>`;
-};
+          }
+          .subtitle {
+            font-size: 13px;
+            letter-spacing: 3px;
+            text-transform: uppercase;
+            margin: 0 0 6px 0;
+          }
+          .customer-name {
+            font-size: 30px;
+            font-weight: 900;
+            line-height: 1.1;
+            margin: 0 0 12px 0;
+            word-break: break-word;
+          }
+          .slogan {
+            font-size: 15px;
+            font-weight: 800;
+            line-height: 1.3;
+            margin: 0 auto 14px auto;
+            max-width: 92%;
+          }
+          .logo-wrapper {
+            width: 110px;
+            height: 110px;
+            border-radius: 50%;
+            border: 2px solid #000000;
+            margin: 0 auto 14px auto;
+            overflow: hidden;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+          }
+          .logo-wrapper img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            display: block;
+          }
+          .divider {
+            border: 0;
+            border-top: 2px solid #000000;
+            margin: 10px 0 12px 0;
+          }
+          .footer {
+            font-size: 13px;
+            font-weight: 800;
+            margin: 0;
+          }
+          @media print {
+            @page {
+              margin: 0;
+              size: 80mm auto;
+            }
+            body {
+              margin: 0;
+              padding: 8px 6px;
+            }
+          }
+        </style>
+      </head>
+      <body>
+        <p class="subtitle">PREPARADO PARA</p>
+        <h1 class="customer-name">${customerName}</h1>
+        <p class="slogan">${slogan}</p>
+        ${logoHtml}
+        <hr class="divider" />
+        <p class="footer">Obrigado por escolher a gente &#9829;</p>
+      </body>
+    </html>
+  `;
 
-// Espera as imagens carregarem (a logo) antes de mandar para a impressora
-const waitForImages = (doc: Document, timeoutMs = 4000) =>
-    new Promise<void>(resolve => {
-        const imgs = Array.from(doc.images);
-        const pending = imgs.filter(i => !i.complete);
-        if (pending.length === 0) return resolve();
-        let left = pending.length;
-        const done = () => { if (--left <= 0) resolve(); };
-        pending.forEach(i => { i.addEventListener('load', done); i.addEventListener('error', done); });
-        setTimeout(resolve, timeoutMs);
-    });
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
 
-const printViaBrowser = (html: string) => {
-    const iframe = document.createElement('iframe');
-    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;';
-    document.body.appendChild(iframe);
+  const iframeWin = iframe.contentWindow;
+  const iframeDoc = iframeWin?.document;
 
-    const doc = iframe.contentWindow?.document;
-    if (!doc) { document.body.removeChild(iframe); return; }
-    doc.write(html);
-    doc.close();
+  if (!iframeWin || !iframeDoc) {
+    document.body.removeChild(iframe);
+    return;
+  }
 
-    waitForImages(doc).then(() => {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-        setTimeout(() => { if (iframe.parentNode) document.body.removeChild(iframe); }, 2000);
-    });
-};
+  iframeDoc.open();
+  iframeDoc.write(htmlContent);
+  iframeDoc.close();
 
-/**
- * Imprime a etiqueta: 1 via na impressora do CAIXA (se configurada, via QZ Tray),
- * senão abre a impressão do navegador.
- */
-export const printOrderLabel = async (company: Pick<Company, 'name' | 'description' | 'logo'>, order: Pick<Order, 'customerName'>) => {
-    const html = buildOrderLabelHtml(company, order);
-    const config = loadPrintConfig();
-    const printer = config.cashier.enabled ? config.cashier.printerName : '';
+  // Aguarda a imagem online terminar de baixar e decodificar antes de abrir a impressão
+  await waitForImages(iframeDoc);
 
-    if (!printer) {
-        printViaBrowser(html);
-        return;
+  const cleanup = () => {
+    if (iframe.parentNode) {
+      iframe.parentNode.removeChild(iframe);
     }
+  };
 
-    try {
-        await printHtmlOnPrinter(printer, html, 1);
-    } catch (e: any) {
-        console.error('Falha ao imprimir etiqueta:', e);
-        alert('Não foi possível imprimir a etiqueta.\n\nVerifique se o QZ Tray está aberto e se a impressora está ligada.');
-    }
+  iframeWin.onafterprint = cleanup;
+  // Fallback caso o navegador não dispare afterprint
+  setTimeout(cleanup, 60_000);
+
+  iframeWin.focus();
+  iframeWin.print();
 };
