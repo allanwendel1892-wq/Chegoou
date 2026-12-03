@@ -57,8 +57,27 @@ export const buildOrderLabelHtml = (company: Pick<Company, 'name' | 'description
         .for      { font-size: 12px; letter-spacing: 3px; margin-top: 4px; }
         .name     { font-size: ${namePx}px; font-weight: 900; line-height: 1.1; margin: 8px 0 10px; word-break: break-word; }
         .desc     { font-size: 14px; font-weight: 700; line-height: 1.3; padding: 0 3mm; white-space: pre-wrap; word-break: break-word; }
-        .logo     { width: 26mm; height: 26mm; margin: 14px auto 0; border-radius: 50%; overflow: hidden; border: 2px solid #000; }
-        .logo img { width: 100%; height: 100%; object-fit: cover; display: block; filter: grayscale(1) contrast(1.5); }
+        
+.logo {
+    width: 26mm;
+    height: 26mm;
+    margin: 14px auto 0;
+    border-radius: 50%;
+    overflow: hidden;
+    border: 2px solid #000;
+    background: #fff;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.logo img {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    display: block;
+    padding: 2mm;
+}
         .thanks   { font-size: 12px; font-weight: 700; margin-top: 12px; }
         @media print {
             @page { margin: 0; size: 80mm auto; }
