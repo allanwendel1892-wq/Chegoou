@@ -30,7 +30,6 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     const [deliveryMethod, setDeliveryMethod] = useState<'pickup' | 'delivery'>('pickup');
     const [paymentMethod, setPaymentMethod] = useState<'cash' | 'pix' | 'card'>('cash');
     const [changeFor, setChangeFor] = useState<number | ''>('');
-    const [deliveryFeeInput, setDeliveryFeeInput] = useState<number | ''>('');
 
     const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -47,9 +46,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     }, [products, searchQuery, selectedCategory]);
 
     const subtotal = cart.reduce((acc, item) => acc + (item.finalPrice * item.quantity), 0);
-    // Taxa de entrega só vale quando o método é "delivery"
-    const deliveryFee = deliveryMethod === 'delivery' ? Number(deliveryFeeInput) || 0 : 0;
-    const total = subtotal + deliveryFee;
+    const total = subtotal;
 
     const processGroupedOptions = (options: any[]) => {
         let optionsTotal = 0;
@@ -193,7 +190,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                 complements: item.selectedOptions
             })),
             subtotal,
-            deliveryFee,
+            deliveryFee: 0,
             serviceFee: 0,
             total,
             deliveryMethod,
@@ -210,8 +207,6 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         setCustomerName('');
         setCustomerPhone('');
         setChangeFor('');
-        setDeliveryFeeInput('');
-        setDeliveryMethod('pickup');
         setIsMobileCartOpen(false);
     };
 
@@ -379,21 +374,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 </div>
 
                                 <div>
-                                    {deliveryMethod === 'delivery' && (
-                                    <div className="mb-4">
-                                        <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Taxa de Entrega (R$)</label>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="0.01"
-                                            value={deliveryFeeInput}
-                                            onChange={e => setDeliveryFeeInput(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
-                                            placeholder="Ex: 5.00"
-                                            className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm outline-none focus:border-red-500"
-                                        />
-                                    </div>
-                                )}
-                                <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Método de Pagamento</label>
+                                    <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Método de Pagamento</label>
                                     <div className="grid grid-cols-3 gap-2">
                                         <button onClick={() => setPaymentMethod('cash')} className={`py-2 flex flex-col items-center justify-center gap-1 border rounded-lg text-xs font-bold transition-all ${paymentMethod === 'cash' ? 'bg-green-50 border-green-500 text-green-700' : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'}`}><Banknote className="w-4 h-4"/> Dinheiro</button>
                                         <button onClick={() => setPaymentMethod('pix')} className={`py-2 flex flex-col items-center justify-center gap-1 border rounded-lg text-xs font-bold transition-all ${paymentMethod === 'pix' ? 'bg-teal-50 border-teal-500 text-teal-700' : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'}`}>PIX</button>
@@ -413,12 +394,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
 
                 <div className="p-4 bg-white border-t border-gray-200 shadow-[0_-4px_10px_rgba(0,0,0,0.05)] shrink-0">
                     <div className="flex justify-between items-center mb-4">
-                        <div>
-                        <span className="text-sm font-bold text-gray-500 uppercase block">Total a Cobrar</span>
-                        {deliveryFee > 0 && (
-                            <span className="text-[10px] text-gray-400 font-medium">Produtos R$ {subtotal.toFixed(2)} + Entrega R$ {deliveryFee.toFixed(2)}</span>
-                        )}
-                    </div>
+                        <span className="text-sm font-bold text-gray-500 uppercase">Total a Cobrar</span>
                         <span className="text-2xl font-black text-gray-900">R$ {total.toFixed(2)}</span>
                     </div>
                     <button onClick={handleCheckout} disabled={cart.length === 0} className={`w-full py-4 rounded-xl font-black text-lg flex items-center justify-center gap-2 transition-all ${cart.length === 0 ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-red-600 text-white hover:bg-red-700 shadow-lg shadow-red-200 hover:-translate-y-0.5'}`}>
@@ -486,20 +462,6 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 </div>
                             </div>
                             <div>
-                                {deliveryMethod === 'delivery' && (
-                                    <div className="mb-4">
-                                        <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Taxa de Entrega (R$)</label>
-                                        <input
-                                            type="number"
-                                            min="0"
-                                            step="0.01"
-                                            value={deliveryFeeInput}
-                                            onChange={e => setDeliveryFeeInput(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))}
-                                            placeholder="Ex: 5.00"
-                                            className="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg text-sm outline-none focus:border-red-500"
-                                        />
-                                    </div>
-                                )}
                                 <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Método de Pagamento</label>
                                 <div className="grid grid-cols-3 gap-2">
                                     <button onClick={() => setPaymentMethod('cash')} className={`py-2 flex flex-col items-center justify-center gap-1 border rounded-lg text-xs font-bold transition-all ${paymentMethod === 'cash' ? 'bg-green-50 border-green-500 text-green-700' : 'bg-white border-gray-200 text-gray-500 hover:bg-gray-50'}`}><Banknote className="w-4 h-4"/> Dinheiro</button>
@@ -516,12 +478,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                     </div>
                     <div className="p-4 bg-white border-t border-gray-200 shadow-[0_-4px_10px_rgba(0,0,0,0.05)] shrink-0 pb-safe">
                         <div className="flex justify-between items-center mb-4">
-                            <div>
-                        <span className="text-sm font-bold text-gray-500 uppercase block">Total a Cobrar</span>
-                        {deliveryFee > 0 && (
-                            <span className="text-[10px] text-gray-400 font-medium">Produtos R$ {subtotal.toFixed(2)} + Entrega R$ {deliveryFee.toFixed(2)}</span>
-                        )}
-                    </div>
+                            <span className="text-sm font-bold text-gray-500 uppercase">Total a Cobrar</span>
                             <span className="text-2xl font-black text-gray-900">R$ {total.toFixed(2)}</span>
                         </div>
                         <button onClick={handleCheckout} disabled={cart.length === 0} className={`w-full py-4 rounded-xl font-black text-lg flex items-center justify-center gap-2 transition-all ${cart.length === 0 ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-red-600 text-white hover:bg-red-700 shadow-lg shadow-red-200 active:scale-95'}`}>
