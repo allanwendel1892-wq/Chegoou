@@ -36,7 +36,7 @@ interface DigitalMenuViewProps {
         changeFor?: number,
         couponCode?: string,
         discountAmount?: number,
-        customerData?: { name: string, phone: string, address: any }
+        customerData?: { name: string, phone: string, address: any, notes?: string }
     ) => Promise<string | null>;
     onTrackOrderByPhone?: (phone: string) => Promise<ActiveOrder | null>;
     onTrackOrderById?: (orderId: string) => Promise<ActiveOrder | null>;
@@ -116,6 +116,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
     const [stepError, setStepError] = useState<string | null>(null);
 
     const [customerName, setCustomerName] = useState('');
+    const [customerNotes, setCustomerNotes] = useState('');
     const [customerPhone, setCustomerPhone] = useState('');
     const [deliveryMethod, setDeliveryMethod] = useState<'delivery' | 'pickup'>(
         (company as any).delivery_mode === 'pickup' ? 'pickup' : 'delivery'
@@ -457,6 +458,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
         const guestData = {
             name: `${customerName.trim()} (Cardápio Digital)`,
             phone: customerPhone,
+            notes: customerNotes.trim() || undefined,
             address: deliveryMethod === 'delivery'
                 ? { street, number, complement, neighborhood, city: company.address?.city || '', zipCode: '', lat: 0, lng: 0 }
                 : undefined
@@ -494,6 +496,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
             localStorage.setItem('@MenuApp:activeOrder', JSON.stringify(newActiveOrder));
             
             setCart([]);
+            setCustomerNotes('');
             setIsCartOpen(false);
             setIsTrackingViewOpen(true);
         } else {
@@ -837,7 +840,21 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                         ))}
                                     </div>
                                 )}
-                                {checkoutStep === 2 && (
+                                                                {checkoutStep === 1 && (
+                                    <div className="bg-white p-4 rounded-xl border border-gray-100">
+                                        <label className="text-xs font-bold text-gray-500 uppercase tracking-wide block mb-2">
+                                            Observação do pedido (opcional)
+                                        </label>
+                                        <textarea
+                                            value={customerNotes}
+                                            onChange={e => setCustomerNotes(e.target.value.slice(0, 300))}
+                                            placeholder="Ex: sem cebola, molho à parte, tocar a campainha..."
+                                            rows={3}
+                                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-3 text-sm outline-none focus:border-red-400 resize-none"
+                                        />
+                                        <p className="text-[11px] text-gray-400 text-right mt-1">{customerNotes.length}/300</p>
+                                    </div>
+                                )}
                                      <div className="bg-white p-4 rounded-xl border border-gray-100 space-y-3">
                                          <input type="text" placeholder="Seu Nome Completo" value={customerName} onChange={e => setCustomerName(e.target.value)} className="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-red-400" />
                                          <input type="tel" placeholder="WhatsApp (DDD + Número)" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} className="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-red-400" />
