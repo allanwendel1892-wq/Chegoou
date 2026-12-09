@@ -403,6 +403,13 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
               )}
           </div>
 
+          {(order as any).customerNotes && (
+    <div className="bg-amber-50 text-amber-900 text-[11px] font-bold px-2 py-1.5 rounded mb-2 border border-amber-200 flex gap-1.5 items-start">
+        <StickyNote className="w-3 h-3 shrink-0 mt-0.5" />
+        <span className="whitespace-pre-wrap break-words">{(order as any).customerNotes}</span>
+    </div>
+)}
+
           {order.status === 'waiting_payment' && !isWhatsapp && (
                <div className="bg-yellow-100 text-yellow-800 text-[10px] font-bold px-2 py-1 rounded mb-2 flex items-center gap-1 border border-yellow-200 w-fit">
                    <Clock className="w-3 h-3 shrink-0"/>
@@ -743,6 +750,13 @@ const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClos
                    </div>
 
                    <div className="space-y-4">
+
+                       {(localOrder as any).customerNotes && (
+    <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-sm">
+        <p className="text-xs font-bold text-amber-700 uppercase mb-1">Observação do cliente</p>
+        <p className="font-medium text-gray-900 whitespace-pre-wrap break-words">{(localOrder as any).customerNotes}</p>
+    </div>
+)}
                        <h4 className="font-bold text-sm text-gray-500 uppercase tracking-wide">Itens do Pedido</h4>
                        <div className="bg-gray-50 rounded-xl p-4 space-y-4">
                            {Array.isArray(localOrder.items) && localOrder.items.length > 0 ?
@@ -1290,7 +1304,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   };
 
   const handlePrintOrder = useCallback((order: Order, mode?: 'order' | 'label') => {
-    if (mode === 'label') { printOrderLabel(localCompany, order); return; }
+    if (mode === 'label') { printOrderLabel(localCompany, order, products); return; }
       const itemsHtml = Array.isArray(order.items) ?
       order.items.map(item => {
           let optionsHtml = '';
@@ -1396,7 +1410,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
                       <span class="bold">Tel:</span> ${order.customerPhone}
                   </div>
                   
-                  ${observacoesHtml}
+                  ${observacoesHtml}${(order as any).customerNotes ? '<div style="margin: 15px 0; border: 2px solid #000; padding: 10px;"><span class="bold" style="font-size: 14px;">OBS. DO CLIENTE:</span><br/><span style="font-weight: 900; font-size: 18px; display: block; margin-top: 5px;">' + String((order as any).customerNotes).toUpperCase().replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span></div>' : ''}
                   
                   <div class="line"></div>
                   
