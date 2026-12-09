@@ -1,7 +1,7 @@
-//Versão Atualizada com Validação Ativa no Supabase e Campo Discreto
+//Versão Atualizada com Validação Ativa no Supabase, Campo Discreto e Observação do Cliente
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { Company, Product, ProductOption, Coupon } from '../types';
+import { Company, Produact, ProductOption, Coupon } from '../types';
 import {
     ShoppingBag, MapPin, Bike, Clock, ChevronRight, ChevronLeft,
     X, CheckCircle, Store, DollarSign, CreditCard, QrCode, Loader2, 
@@ -840,7 +840,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                         ))}
                                     </div>
                                 )}
-                                                                {checkoutStep === 1 && (
+                                {checkoutStep === 1 && (
                                     <div className="bg-white p-4 rounded-xl border border-gray-100">
                                         <label className="text-xs font-bold text-gray-500 uppercase tracking-wide block mb-2">
                                             Observação do pedido (opcional)
@@ -855,10 +855,11 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                         <p className="text-[11px] text-gray-400 text-right mt-1">{customerNotes.length}/300</p>
                                     </div>
                                 )}
-                                     <div className="bg-white p-4 rounded-xl border border-gray-100 space-y-3">
-                                         <input type="text" placeholder="Seu Nome Completo" value={customerName} onChange={e => setCustomerName(e.target.value)} className="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-red-400" />
-                                         <input type="tel" placeholder="WhatsApp (DDD + Número)" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} className="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-red-400" />
-                                     </div>
+                                {checkoutStep === 2 && (
+                                    <div className="bg-white p-4 rounded-xl border border-gray-100 space-y-3">
+                                        <input type="text" placeholder="Seu Nome Completo" value={customerName} onChange={e => setCustomerName(e.target.value)} className="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-red-400" />
+                                        <input type="tel" placeholder="WhatsApp (DDD + Número)" value={customerPhone} onChange={e => setCustomerPhone(e.target.value)} className="w-full bg-gray-50 border border-gray-200 rounded-lg px-4 py-3 text-sm outline-none focus:border-red-400" />
+                                    </div>
                                 )}
                                 {checkoutStep === 3 && (
                                     <div className="bg-white p-4 rounded-xl border border-gray-100">
