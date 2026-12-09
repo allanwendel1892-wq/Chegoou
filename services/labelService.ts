@@ -8,11 +8,6 @@ const escapeHtml = (text: string): string =>
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
 
-/**
- * Retorna apenas o primeiro nome (até o primeiro espaço).
- * "  Maria Marcela dos Santos Silva " -> "Maria"
- * Se estiver vazio, usa o fallback.
- */
 const getFirstName = (fullName: string | undefined | null, fallback = 'CLIENTE'): string => {
   const first = (fullName ?? '').trim().split(/\s+/)[0];
   return first || fallback;
@@ -52,7 +47,6 @@ const waitForImages = (doc: Document, timeoutMs = 4500): Promise<void> => {
 
 export const printOrderLabel = async (company: Company, order: Order): Promise<void> => {
   const restaurantName = escapeHtml((company.name || 'RESTAURANTE').trim().toUpperCase());
-  // Apenas o primeiro nome do cliente, para evitar etiquetas com nomes gigantes
   const customerName = escapeHtml(getFirstName(order.customerName).toUpperCase());
   const slogan = escapeHtml(
     (company.description || 'A qualidade que você espera. Com o carinho que você merece!!').trim()
@@ -70,6 +64,46 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
           />
         </div>
       </div>
+    `
+    : '';
+
+  // --- ITENS DO PEDIDO (para facilitar a etiquetagem) ---
+  const orderItems: any[] = (order as any).items || [];
+  const itemsHtml = orderItems.length
+    ? `
+      <section class="items-block">
+        <p class="micro-label">ITENS DO PEDIDO</p>
+        <ul class="items-list">
+          ${orderItems
+            .map((item) => {
+              const itemName = String(item.name || item.product?.name || 'Item');
+              const opts = (item.selectedOptions || [])
+                .map((o: any) => escapeHtml(String(o.optionName || '')))
+                .filter(Boolean)
+                .join(', ');
+              return `
+                <li>
+                  <span class="item-qty">${Number(item.quantity) || 1}x</span>
+                  <span class="item-text">
+                    <strong>${escapeHtml(itemName)}</strong>
+                    ${opts ? `<em>${opts}</em>` : ''}
+                  </span>
+                </li>`;
+            })
+            .join('')}
+        </ul>
+      </section>
+    `
+    : '';
+
+  // --- OBSERVAÇÃO DO CLIENTE ---
+  const notes = String((order as any).customerNotes || '').trim();
+  const notesHtml = notes
+    ? `
+      <section class="notes-block">
+        <p class="micro-label">OBSERVAÇÃO DO CLIENTE</p>
+        <p class="notes-text">${escapeHtml(notes)}</p>
+      </section>
     `
     : '';
 
@@ -105,7 +139,6 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             page-break-inside: avoid;
           }
 
-          /* 1. TOPO: Identidade da Loja + Selo Pedido Especial */
           .header {
             padding-bottom: 12px;
             border-bottom: 1px solid #000000;
@@ -132,7 +165,6 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             border-radius: 999px;
           }
 
-          /* 2. DESTAQUE PRINCIPAL: Cliente */
           .recipient-block {
             padding: 16px 0 14px 0;
           }
@@ -154,9 +186,59 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             word-break: break-word;
           }
 
-          /* 3. ASSINATURA DA MARCA: Slogan + Medalhão da Logo */
+          /* ITENS E OBSERVAÇÃO */
+          .items-block,
+          .notes-block {
+            text-align: left;
+            padding: 10px 0;
+            border-top: 1px dashed #000000;
+          }
+
+          .items-block .micro-label,
+          .notes-block .micro-label {
+            text-align: center;
+          }
+
+          .items-list {
+            list-style: none;
+            margin: 0;
+            padding: 0;
+          }
+
+          .items-list li {
+            display: flex;
+            gap: 6px;
+            padding: 3px 0;
+            font-size: 12px;
+            line-height: 1.3;
+          }
+
+          .item-qty {
+            font-weight: 900;
+            min-width: 24px;
+          }
+
+          .item-text strong {
+            font-weight: 800;
+            display: block;
+          }
+
+          .item-text em {
+            font-style: normal;
+            font-size: 10.5px;
+            display: block;
+          }
+
+          .notes-text {
+            font-size: 12px;
+            font-weight: 700;
+            margin: 0;
+            word-break: break-word;
+          }
+
           .brand-block {
-            padding: 4px 0 14px 0;
+            padding: 14px 0 14px 0;
+            border-top: 1px dashed #000000;
           }
 
           .slogan {
@@ -195,7 +277,6 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             display: block;
           }
 
-          /* 4. RODAPÉ: Divisor Editorial + Mensagem de Fechamento */
           .footer {
             padding-top: 10px;
           }
@@ -251,6 +332,9 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             <h1 class="customer-name">${customerName}</h1>
           </section>
 
+          ${itemsHtml}
+          ${notesHtml}
+
           <section class="brand-block">
             <p class="slogan">${slogan}</p>
             ${logoHtml}
@@ -290,7 +374,6 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
   iframeDoc.write(htmlContent);
   iframeDoc.close();
 
-  // Mantém a espera pelo download e decodificação da logo antes de abrir a impressão
   await waitForImages(iframeDoc);
 
   const cleanup = () => {
