@@ -1,13 +1,16 @@
-import { Company, Order } from '../types';
+import { Company, Order, Product } from '../types';
 
 const escapeHtml = (text: string): string =>
-  text
+  String(text ?? '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#039;');
 
+/**
+ * Retorna apenas o primeiro nome (até o primeiro espaço).
+ */
 const getFirstName = (fullName: string | undefined | null, fallback = 'CLIENTE'): string => {
   const first = (fullName ?? '').trim().split(/\s+/)[0];
   return first || fallback;
@@ -45,8 +48,81 @@ const waitForImages = (doc: Document, timeoutMs = 4500): Promise<void> => {
   return Promise.race([Promise.all(imagePromises).then(() => {}), timeoutPromise]);
 };
 
-export const printOrderLabel = async (company: Company, order: Order): Promise<void> => {
+/**
+ * Monta a lista de itens da etiqueta usando a MESMA regra de frações do
+ * Kanban e do cupom: grupos "dividePrice" (ou "sabor" em produto pizza)
+ * viram "1/2 Sabor", "1/3 Sabor", etc.
+ */
+const buildItemsHtml = (order: any, products: Product[]): string => {
+  const items: any[] = Array.isArray(order.items) ? order.items : [];
+  if (items.length === 0) return '';
+
+  const rows = items
+    .map((item) => {
+      const itemName = String(item.productName || item.name || item.product?.name || 'Item');
+      const originalProduct: any = products.find((p) => p.name === item.productName);
+      const isPizza = item.pricingMode === 'pizza' || originalProduct?.pricingMode === 'pizza';
+      const selected: any[] = Array.isArray(item.selectedOptions) ? item.selectedOptions : [];
+
+      const groups: Record<string, string[]> = {};
+      selected.forEach((opt) => {
+        const g = String(opt.groupName || '');
+        if (!groups[g]) groups[g] = [];
+        groups[g].push(String(opt.optionName || opt.name || ''));
+      });
+
+      const optionsHtml = Object.entries(groups)
+        .map(([gName, opts]) => {
+          const snapshotDivide = selected.some(
+            (opt) => String(opt.groupName || '') === gName && opt.dividePrice === true
+          );
+          const originalGroup = originalProduct?.groups?.find(
+            (g: any) => g.name === gName || String(g.name).toUpperCase() === gName
+          );
+          const divide = !!(
+            snapshotDivide ||
+            originalGroup?.dividePrice ||
+            (isPizza && gName.toLowerCase().includes('sabor'))
+          );
+
+          if (divide) {
+            const fraction = opts.length > 1 ? `1/${opts.length} ` : '';
+            return opts
+              .map((o) => `<span class="opt"><b>+ ${escapeHtml(fraction + o)}</b></span>`)
+              .join('');
+          }
+
+          const label = gName ? `<b>${escapeHtml(gName.toUpperCase())}:</b> ` : '+ ';
+          return `<span class="opt">${label}${escapeHtml(opts.join(', '))}</span>`;
+        })
+        .join('');
+
+      return `
+        <li>
+          <span class="item-qty">${Number(item.quantity) || 1}x</span>
+          <span class="item-text">
+            <strong>${escapeHtml(itemName)}</strong>
+            ${optionsHtml}
+          </span>
+        </li>`;
+    })
+    .join('');
+
+  return `
+    <section class="items-block">
+      <p class="micro-label">ITENS DO PEDIDO</p>
+      <ul class="items-list">${rows}</ul>
+    </section>
+  `;
+};
+
+export const printOrderLabel = async (
+  company: Company,
+  order: Order,
+  products: Product[] = []
+): Promise<void> => {
   const restaurantName = escapeHtml((company.name || 'RESTAURANTE').trim().toUpperCase());
+  // Apenas o primeiro nome do cliente, para evitar etiquetas com nomes gigantes
   const customerName = escapeHtml(getFirstName(order.customerName).toUpperCase());
   const slogan = escapeHtml(
     (company.description || 'A qualidade que você espera. Com o carinho que você merece!!').trim()
@@ -67,34 +143,8 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
     `
     : '';
 
-  // --- ITENS DO PEDIDO (para facilitar a etiquetagem) ---
-  const orderItems: any[] = (order as any).items || [];
-  const itemsHtml = orderItems.length
-    ? `
-      <section class="items-block">
-        <p class="micro-label">ITENS DO PEDIDO</p>
-        <ul class="items-list">
-          ${orderItems
-            .map((item) => {
-              const itemName = String(item.name || item.product?.name || 'Item');
-              const opts = (item.selectedOptions || [])
-                .map((o: any) => escapeHtml(String(o.optionName || '')))
-                .filter(Boolean)
-                .join(', ');
-              return `
-                <li>
-                  <span class="item-qty">${Number(item.quantity) || 1}x</span>
-                  <span class="item-text">
-                    <strong>${escapeHtml(itemName)}</strong>
-                    ${opts ? `<em>${opts}</em>` : ''}
-                  </span>
-                </li>`;
-            })
-            .join('')}
-        </ul>
-      </section>
-    `
-    : '';
+  // --- ITENS DO PEDIDO (com frações 1/2, 1/3...) ---
+  const itemsHtml = buildItemsHtml(order, products);
 
   // --- OBSERVAÇÃO DO CLIENTE ---
   const notes = String((order as any).customerNotes || '').trim();
@@ -208,7 +258,7 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
           .items-list li {
             display: flex;
             gap: 6px;
-            padding: 3px 0;
+            padding: 4px 0;
             font-size: 12px;
             line-height: 1.3;
           }
@@ -218,15 +268,19 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             min-width: 24px;
           }
 
+          .item-text {
+            flex: 1;
+          }
+
           .item-text strong {
             font-weight: 800;
             display: block;
           }
 
-          .item-text em {
-            font-style: normal;
-            font-size: 10.5px;
+          .item-text .opt {
             display: block;
+            font-size: 11px;
+            padding-left: 6px;
           }
 
           .notes-text {
@@ -234,6 +288,7 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
             font-weight: 700;
             margin: 0;
             word-break: break-word;
+            white-space: pre-wrap;
           }
 
           .brand-block {
@@ -374,6 +429,7 @@ export const printOrderLabel = async (company: Company, order: Order): Promise<v
   iframeDoc.write(htmlContent);
   iframeDoc.close();
 
+  // Mantém a espera pelo download e decodificação da logo antes de abrir a impressão
   await waitForImages(iframeDoc);
 
   const cleanup = () => {
