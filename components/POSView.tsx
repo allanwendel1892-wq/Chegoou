@@ -1,7 +1,9 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Product, Company, Order, ProductOption } from '../types';
-import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet } from 'lucide-react';
+import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet, ScanLine, Utensils } from 'lucide-react';
 import CashRegisterView from './CashRegisterView';
+import SalonView from './SalonView';
+import { parseScanInput, findProductByScan, beep } from './posUtils';
 
 interface POSViewProps {
     products: Product[];
@@ -19,7 +21,7 @@ interface CartItem {
 }
 
 const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) => {
-    const [activeTab, setActiveTab] = useState<'pdv' | 'caixa'>('pdv');
+    const [activeTab, setActiveTab] = useState<'pdv' | 'caixa' | 'salao'>('pdv');
 
     const [cart, setCart] = useState<CartItem[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
@@ -35,6 +37,15 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
     const [currentOptions, setCurrentOptions] = useState<any[]>([]);
+
+    // --- BIPAGEM (leitor de código de barras) ---
+    const scanRef = useRef<HTMLInputElement>(null);
+    const pendingQtyRef = useRef(1);
+    const [scanValue, setScanValue] = useState('');
+    const [scanFeedback, setScanFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+    const feedbackTimer = useRef<number | null>(null);
+    const idCounter = useRef(0);
+    const newItemId = () => `${Date.now()}-${++idCounter.current}-${Math.random().toString(36).slice(2, 6)}`;
 
     const categories = ['Todos', ...Array.from(new Set(products.map(p => p.category)))];
     
@@ -90,6 +101,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     };
 
     const handleProductClick = (product: Product) => {
+        pendingQtyRef.current = 1;
         if (product.groups && product.groups.length > 0) {
             setSelectedProduct(product);
             setCurrentOptions([]);
@@ -98,23 +110,95 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         }
     };
 
-    const addToCart = (product: Product, options: any[]) => {
+    const addToCart = (product: Product, options: any[], qty?: number) => {
+        const quantity = Math.max(1, qty ?? pendingQtyRef.current);
+        pendingQtyRef.current = 1;
         const { optionsTotal, formattedOptions } = processGroupedOptions(options);
         const finalPrice = product.price + optionsTotal;
 
-        const newItem: CartItem = {
-            id: Date.now().toString(),
-            product,
-            quantity: 1,
-            selectedOptions: formattedOptions, 
-            finalPrice,
-            displayName: product.name
-        };
-
-        setCart(prev => [...prev, newItem]);
+        setCart(prev => {
+            // Itens sem complementos se agrupam (bipou 3x o mesmo produto = quantidade 3)
+            if (formattedOptions.length === 0) {
+                const idx = prev.findIndex(i => i.product.id === product.id && i.selectedOptions.length === 0);
+                if (idx >= 0) {
+                    const copy = [...prev];
+                    copy[idx] = { ...copy[idx], quantity: copy[idx].quantity + quantity };
+                    return copy;
+                }
+            }
+            const newItem: CartItem = {
+                id: newItemId(),
+                product,
+                quantity,
+                selectedOptions: formattedOptions,
+                finalPrice,
+                displayName: product.name
+            };
+            return [...prev, newItem];
+        });
         setSelectedProduct(null);
         setCurrentOptions([]);
     };
+
+    const showScanFeedback = (type: 'ok' | 'error', text: string) => {
+        setScanFeedback({ type, text });
+        if (feedbackTimer.current) window.clearTimeout(feedbackTimer.current);
+        feedbackTimer.current = window.setTimeout(() => setScanFeedback(null), type === 'ok' ? 2500 : 4000);
+    };
+
+    const handleScanSubmit = () => {
+        const raw = scanValue;
+        setScanValue('');
+        if (!raw.trim()) return;
+
+        const { qty, code } = parseScanInput(raw);
+        const product = findProductByScan(products, code);
+
+        if (!product) {
+            beep(false);
+            showScanFeedback('error', `Código não encontrado: ${code}`);
+            scanRef.current?.focus();
+            return;
+        }
+        if (!product.isAvailable) {
+            beep(false);
+            showScanFeedback('error', `${product.name} está indisponível (esgotado).`);
+            scanRef.current?.focus();
+            return;
+        }
+
+        beep(true);
+        if (product.groups && product.groups.length > 0) {
+            // Produto com complementos: abre a escolha de opções (a quantidade bipada é aplicada ao confirmar)
+            pendingQtyRef.current = qty;
+            setSelectedProduct(product);
+            setCurrentOptions([]);
+            showScanFeedback('ok', `${product.name}: escolha os complementos`);
+            return;
+        }
+        addToCart(product, [], qty);
+        showScanFeedback('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name}  •  R$ ${(product.price * qty).toFixed(2)}`);
+        scanRef.current?.focus();
+    };
+
+    // Modo "supermercado": qualquer tecla digitada com a tela livre vai direto para o campo de bipagem
+    useEffect(() => {
+        if (activeTab !== 'pdv') return;
+        const onKey = (e: KeyboardEvent) => {
+            if (selectedProduct || isMobileCartOpen) return;
+            if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
+            const el = document.activeElement as HTMLElement | null;
+            const tag = el?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+            scanRef.current?.focus();
+        };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+    }, [activeTab, selectedProduct, isMobileCartOpen]);
+
+    useEffect(() => {
+        if (activeTab === 'pdv') scanRef.current?.focus();
+    }, [activeTab]);
 
     const updateQuantity = (id: string, delta: number) => {
         setCart(prev => prev.map(item => {
@@ -242,15 +326,43 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                 >
                     <Wallet className="w-4 h-4" /> Caixa
                 </button>
+                <button
+                    onClick={() => setActiveTab('salao')}
+                    className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${activeTab === 'salao' ? 'bg-gray-900 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
+                >
+                    <Utensils className="w-4 h-4" /> Salão
+                </button>
             </div>
 
             {activeTab === 'caixa' ? (
                 <CashRegisterView company={company} />
+            ) : activeTab === 'salao' ? (
+                <SalonView company={company} products={products} />
             ) : (
         <div className="flex flex-col md:flex-row flex-1 min-h-0 bg-gray-100 relative overflow-hidden">
             
             <div className="flex-1 flex flex-col overflow-hidden">
                 <div className="bg-white p-4 border-b border-gray-200 shadow-sm z-10">
+                    <div className="mb-3">
+                        <div className="relative">
+                            <ScanLine className="absolute left-3 top-3.5 w-5 h-5 text-red-500" />
+                            <input
+                                ref={scanRef}
+                                value={scanValue}
+                                onChange={e => setScanValue(e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleScanSubmit(); } }}
+                                placeholder="Bipe o código de barras e tecle Enter (ex: 3*789123 = 3 unidades)"
+                                inputMode="text"
+                                autoComplete="off"
+                                className="w-full bg-red-50 border-2 border-red-200 focus:border-red-500 rounded-xl pl-10 pr-4 py-3 text-sm font-bold outline-none transition-all"
+                            />
+                        </div>
+                        {scanFeedback && (
+                            <div className={`mt-2 text-sm font-bold px-3 py-2 rounded-lg border ${scanFeedback.type === 'ok' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
+                                {scanFeedback.text}
+                            </div>
+                        )}
+                    </div>
                     <div className="flex flex-col sm:flex-row gap-3">
                         <div className="relative flex-1">
                             <Search className="absolute left-3 top-3.5 w-5 h-5 text-gray-400" />
@@ -403,6 +515,11 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                     {paymentMethod === 'cash' && (
                                         <div className="mt-3">
                                             <input type="number" value={changeFor} onChange={e => handleChangeForInput(e.target.value)} placeholder="Troco para? (Ex: 100)" className="w-full px-3 py-2 bg-gray-50 border border-green-200 rounded-lg text-sm outline-none focus:border-green-500"/>
+{changeFor !== '' && (
+                                            <p className={`mt-1 text-xs font-black ${Number(changeFor) >= total ? 'text-green-700' : 'text-red-600'}`}>
+                                                {Number(changeFor) >= total ? `Troco: R$ ${(Number(changeFor) - total).toFixed(2)}` : 'Valor menor que o total do pedido'}
+                                            </p>
+                                        )}
                                         </div>
                                     )}
                                 </div>
@@ -509,6 +626,11 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 {paymentMethod === 'cash' && (
                                     <div className="mt-3">
                                         <input type="number" value={changeFor} onChange={e => handleChangeForInput(e.target.value)} placeholder="Troco para? (Ex: 100)" className="w-full px-3 py-2 bg-gray-50 border border-green-200 rounded-lg text-sm outline-none focus:border-green-500"/>
+{changeFor !== '' && (
+                                            <p className={`mt-1 text-xs font-black ${Number(changeFor) >= total ? 'text-green-700' : 'text-red-600'}`}>
+                                                {Number(changeFor) >= total ? `Troco: R$ ${(Number(changeFor) - total).toFixed(2)}` : 'Valor menor que o total do pedido'}
+                                            </p>
+                                        )}
                                     </div>
                                 )}
                             </div>
