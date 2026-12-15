@@ -1,9 +1,9 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { Product, Company, Order, ProductOption } from '../types';
-import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet, ScanLine, Utensils } from 'lucide-react';
+import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet, Utensils } from 'lucide-react';
 import CashRegisterView from './CashRegisterView';
 import SalonView from './SalonView';
-import { parseScanInput, findProductByScan, beep } from './posUtils';
+import { findProductByScan, beep, useBarcodeScanner, useToast, Toast, DINE_IN_LABEL } from './posUtils';
 
 interface POSViewProps {
     products: Product[];
@@ -38,12 +38,9 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
     const [currentOptions, setCurrentOptions] = useState<any[]>([]);
 
-    // --- BIPAGEM (leitor de código de barras) ---
-    const scanRef = useRef<HTMLInputElement>(null);
+    // --- BIPAGEM automática (leitor USB/Bluetooth, sem campo na tela) ---
     const pendingQtyRef = useRef(1);
-    const [scanValue, setScanValue] = useState('');
-    const [scanFeedback, setScanFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
-    const feedbackTimer = useRef<number | null>(null);
+    const { toast, showToast } = useToast();
     const idCounter = useRef(0);
     const newItemId = () => `${Date.now()}-${++idCounter.current}-${Math.random().toString(36).slice(2, 6)}`;
 
@@ -140,65 +137,24 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         setCurrentOptions([]);
     };
 
-    const showScanFeedback = (type: 'ok' | 'error', text: string) => {
-        setScanFeedback({ type, text });
-        if (feedbackTimer.current) window.clearTimeout(feedbackTimer.current);
-        feedbackTimer.current = window.setTimeout(() => setScanFeedback(null), type === 'ok' ? 2500 : 4000);
-    };
-
-    const handleScanSubmit = () => {
-        const raw = scanValue;
-        setScanValue('');
-        if (!raw.trim()) return;
-
-        const { qty, code } = parseScanInput(raw);
-        const product = findProductByScan(products, code);
-
-        if (!product) {
-            beep(false);
-            showScanFeedback('error', `Código não encontrado: ${code}`);
-            scanRef.current?.focus();
-            return;
-        }
-        if (!product.isAvailable) {
-            beep(false);
-            showScanFeedback('error', `${product.name} está indisponível (esgotado).`);
-            scanRef.current?.focus();
-            return;
-        }
+    const handleScan = (rawCode: string) => {
+        const product = findProductByScan(products, rawCode);
+        if (!product) { beep(false); showToast('error', `Código não encontrado: ${rawCode}`); return; }
+        if (!product.isAvailable) { beep(false); showToast('error', `${product.name} está esgotado`); return; }
 
         beep(true);
         if (product.groups && product.groups.length > 0) {
-            // Produto com complementos: abre a escolha de opções (a quantidade bipada é aplicada ao confirmar)
-            pendingQtyRef.current = qty;
+            // Produto com complementos: abre a escolha de opções
+            pendingQtyRef.current = 1;
             setSelectedProduct(product);
             setCurrentOptions([]);
-            showScanFeedback('ok', `${product.name}: escolha os complementos`);
             return;
         }
-        addToCart(product, [], qty);
-        showScanFeedback('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name}  •  R$ ${(product.price * qty).toFixed(2)}`);
-        scanRef.current?.focus();
+        addToCart(product, [], 1);
+        showToast('ok', `${product.name}  •  R$ ${product.price.toFixed(2)}`);
     };
 
-    // Modo "supermercado": qualquer tecla digitada com a tela livre vai direto para o campo de bipagem
-    useEffect(() => {
-        if (activeTab !== 'pdv') return;
-        const onKey = (e: KeyboardEvent) => {
-            if (selectedProduct || isMobileCartOpen) return;
-            if (e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
-            const el = document.activeElement as HTMLElement | null;
-            const tag = el?.tagName;
-            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-            scanRef.current?.focus();
-        };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-    }, [activeTab, selectedProduct, isMobileCartOpen]);
-
-    useEffect(() => {
-        if (activeTab === 'pdv') scanRef.current?.focus();
-    }, [activeTab]);
+    useBarcodeScanner(handleScan, activeTab === 'pdv' && !selectedProduct && !isMobileCartOpen);
 
     const updateQuantity = (id: string, delta: number) => {
         setCart(prev => prev.map(item => {
@@ -330,9 +286,11 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                     onClick={() => setActiveTab('salao')}
                     className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${activeTab === 'salao' ? 'bg-gray-900 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                 >
-                    <Utensils className="w-4 h-4" /> Salão
+                    <Utensils className="w-4 h-4" /> {DINE_IN_LABEL}
                 </button>
             </div>
+
+            <Toast toast={toast} />
 
             {activeTab === 'caixa' ? (
                 <CashRegisterView company={company} />
@@ -343,26 +301,6 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
             
             <div className="flex-1 flex flex-col overflow-hidden">
                 <div className="bg-white p-4 border-b border-gray-200 shadow-sm z-10">
-                    <div className="mb-3">
-                        <div className="relative">
-                            <ScanLine className="absolute left-3 top-3.5 w-5 h-5 text-red-500" />
-                            <input
-                                ref={scanRef}
-                                value={scanValue}
-                                onChange={e => setScanValue(e.target.value)}
-                                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleScanSubmit(); } }}
-                                placeholder="Bipe o código de barras e tecle Enter (ex: 3*789123 = 3 unidades)"
-                                inputMode="text"
-                                autoComplete="off"
-                                className="w-full bg-red-50 border-2 border-red-200 focus:border-red-500 rounded-xl pl-10 pr-4 py-3 text-sm font-bold outline-none transition-all"
-                            />
-                        </div>
-                        {scanFeedback && (
-                            <div className={`mt-2 text-sm font-bold px-3 py-2 rounded-lg border ${scanFeedback.type === 'ok' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>
-                                {scanFeedback.text}
-                            </div>
-                        )}
-                    </div>
                     <div className="flex flex-col sm:flex-row gap-3">
                         <div className="relative flex-1">
                             <Search className="absolute left-3 top-3.5 w-5 h-5 text-gray-400" />

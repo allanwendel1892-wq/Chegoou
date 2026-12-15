@@ -10,6 +10,7 @@ import Sidebar from './Sidebar';
 import CouponsView from './CouponsView';
 import { supabase } from '../services/supabaseClient';
 import POSView from './POSView';
+import { BarcodeCameraButton } from './posUtils';
 import HistoryView from './HistoryView';
 import CashFlowView from './CashFlowView';
 import InventoryView, { InventoryItem } from './InventoryView';
@@ -1017,6 +1018,9 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ orderId, messages, onSend, onClos
   );
 };
 
+// Campo de formulário: 16px no celular (evita o zoom automático do iPhone) e compacto no PC
+const PRODUCT_FIELD_CLS = 'w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 lg:py-2.5 mt-1 text-base lg:text-sm focus:ring-2 focus:ring-red-500 outline-none';
+
 const PartnerView: React.FC<PartnerViewProps> = ({ 
     company, orders, products, updateOrderStatus, updateCompany, onAddProduct, onUpdateProduct, onDeleteProduct, onLogout,
     chats, onSendMessage, onUpdateFullOrder, onDeleteOrder, onTogglePayment
@@ -1128,6 +1132,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   useEffect(() => { ordersRef.current = orders; }, [orders]);
   const [isMobileOpen, setIsMobileOpen] = useState(false);
   const [editingProductId, setEditingProductId] = useState<string | null>(null); 
+  const [productFormOpen, setProductFormOpen] = useState(false); // formulário em tela cheia (celular)
   const [productToDelete, setProductToDelete] = useState<string | null>(null);
   const [isWithdrawModalOpen, setIsWithdrawModalOpen] = useState(false);
   const [isConfirmingStatus, setIsConfirmingStatus] = useState(false);
@@ -2143,6 +2148,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       setNewProduct(product);
       setProductImagePreview(product.image);
       setEditingProductId(product.id);
+      setProductFormOpen(true);
       window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -2164,6 +2170,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       setNewProduct({ isAvailable: true, price: 0, pricingMode: 'default', groups: [] });
       setProductImagePreview('');
       setEditingProductId(null);
+      setProductFormOpen(false);
   };
 
   const handleSaveProduct = async () => {
@@ -2201,7 +2208,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
 } as Product;
           if (editingProductId) {
               onUpdateProduct(productData);
-              alert("Produto updated!");
+              alert("Produto atualizado!");
           } else {
               onAddProduct(productData);
               alert("Produto criado!");
@@ -3078,241 +3085,214 @@ delete updated.mapLink;
                 
           {view === ViewState.MENU && (
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-                    <div className="lg:col-span-1 bg-white p-6 rounded-2xl shadow-sm border border-gray-100 h-fit sticky top-8">
-                         <div className="flex justify-between items-center mb-6">
+                    <div className={`${productFormOpen ? 'fixed inset-0 z-[70] overflow-y-auto bg-white' : 'hidden'} lg:block lg:static lg:z-auto lg:col-span-1 lg:bg-white lg:rounded-2xl lg:shadow-sm lg:border lg:border-gray-100 lg:h-fit lg:sticky lg:top-8 lg:overflow-visible`}>
+                        {/* Cabeçalho: fixo no topo no celular */}
+                        <div className="sticky top-0 z-10 bg-white border-b border-gray-100 px-4 py-3 flex justify-between items-center lg:static lg:border-0 lg:px-6 lg:pt-6 lg:pb-0">
                             <h3 className="font-bold text-lg text-gray-800 flex items-center gap-2">
-                                {editingProductId ? <Edit className="w-5 h-5 text-blue-600"/> : <Plus className="w-5 h-5 bg-red-100 text-red-600 rounded p-0.5" />} 
+                                {editingProductId ? <Edit className="w-5 h-5 text-blue-600"/> : <Plus className="w-5 h-5 bg-red-100 text-red-600 rounded p-0.5" />}
                                 {editingProductId ? 'Editar Produto' : 'Novo Produto'}
                             </h3>
+                            <button onClick={handleCancelEdit} className="lg:hidden p-2 bg-gray-100 rounded-full" aria-label="Fechar"><X className="w-5 h-5" /></button>
                             {editingProductId && (
-                                <button onClick={handleCancelEdit} className="text-xs text-gray-500 hover:text-red-600 underline">
-                                     Cancelar
-                                </button>
+                                <button onClick={handleCancelEdit} className="hidden lg:block text-xs text-gray-500 hover:text-red-600 underline">Cancelar</button>
                             )}
-                         </div>
-                        
-                        <div className="space-y-4">
+                        </div>
+
+                        <div className="p-4 pb-32 lg:p-6 lg:pb-6 space-y-4">
                             <div className="w-full h-40 bg-gray-50 rounded-xl border-2 border-dashed border-gray-200 flex flex-col items-center justify-center relative overflow-hidden group hover:border-red-300 transition-colors cursor-pointer">
                                 {productImagePreview ? (
                                     <img src={productImagePreview} className="w-full h-full object-cover" />
                                 ) : (
-                                     <>
+                                    <>
                                         <ImageIcon className="w-8 h-8 text-gray-300 mb-2" />
-                                        <p className="text-xs text-gray-400 font-medium">Clique para enviar imagem</p>
+                                        <p className="text-xs text-gray-400 font-medium">Toque para enviar imagem</p>
                                     </>
                                 )}
-                                 <input type="file" className="absolute inset-0 opacity-0 cursor-pointer" onChange={e => handleFileUpload(e, setProductImagePreview)} accept="image/*" />
+                                <input type="file" className="absolute inset-0 opacity-0 cursor-pointer" onChange={e => handleFileUpload(e, setProductImagePreview)} accept="image/*" />
                             </div>
-                            
+
+                            <div>
+                                <label className="text-xs font-bold text-gray-500 uppercase ml-1">Nome</label>
+                                <input value={newProduct.name || ''} onChange={e => setNewProduct({...newProduct, name: e.target.value})} className={PRODUCT_FIELD_CLS} placeholder="Ex: X-Burger" />
+                            </div>
+
                             <div className="grid grid-cols-2 gap-3">
-                                <div className="col-span-2">
-                                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Nome</label>
-                                     <input 
-                                        value={newProduct.name || ''} 
-                                        onChange={e => setNewProduct({...newProduct, name: e.target.value})}
-                                        className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 mt-1 focus:ring-2 focus:ring-red-500 outline-none" 
-                                         placeholder="Ex: X-Burger" 
-                                    />
-                                 </div>
-                                <div className="col-span-2">
-                                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Descrição</label>
-                                     <textarea 
-                                        value={newProduct.description || ''} 
-                                        onChange={e => setNewProduct({...newProduct, description: e.target.value})}
-                                        className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 mt-1 focus:ring-2 focus:ring-red-500 outline-none h-20 resize-none" 
-                                         placeholder="Ingredientes e detalhes..." 
-                                    />
-                                 </div>
-
-                                <div className="col-span-2">
-                                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Código de barras (opcional)</label>
-                                    <input
-                                        value={(newProduct as any).barcode || ''}
-                                        onChange={e => setNewProduct({...newProduct, barcode: e.target.value.trim()} as any)}
-                                        className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 mt-1 focus:ring-2 focus:ring-red-500 outline-none font-mono"
-                                        placeholder="Bipe ou digite o código (ex: 7891234567890)"
-                                    />
-                                </div>
-
-                                <div className="col-span-2 mt-2">
-    <label className="flex items-center gap-2 cursor-pointer bg-gray-50 px-3 py-3 rounded-lg border border-gray-200 hover:border-red-300 transition-colors">
-        <input
-            type="checkbox"
-            checked={newProduct.isAvailable !== false}
-            onChange={e => setNewProduct({...newProduct, isAvailable: e.target.checked})}
-            className="w-5 h-5 text-red-600 rounded focus:ring-red-500 cursor-pointer"
-        />
-        <span className="text-sm font-bold text-gray-700">Produto disponível para venda (Ativo)</span>
-    </label>
-</div>
-                                <div className="col-span-2">
-                                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Modo de Venda (Cálculo)</label>
-                                    <div className="flex gap-4 mt-2">
-                                         <label className="flex items-center gap-2 cursor-pointer bg-gray-50 px-3 py-2 rounded-lg border border-gray-200 hover:border-red-300 transition-colors">
-                                            <input
-                                                 type="radio"
-                                                name="pricingMode"
-                                                 checked={newProduct.pricingMode === 'default' || !newProduct.pricingMode}
-                                                onChange={() => setNewProduct({...newProduct, pricingMode: 'default'})}
-                                                className="text-red-600 focus:ring-red-500"
-                                            />
-                                            <span className="text-sm font-medium text-gray-700">Padrão (Soma tudo)</span>
-                                         </label>
-                                        <label className="flex items-center gap-2 cursor-pointer bg-gray-50 px-3 py-2 rounded-lg border border-gray-200 hover:border-red-300 transition-colors">
-                                            <input
-                                                type="radio"
-                                                name="pricingMode"
-                                                checked={newProduct.pricingMode === 'pizza'}
-                                                onChange={() => setNewProduct({...newProduct, pricingMode: 'pizza'})}
-                                                className="text-red-600 focus:ring-red-500"
-                                             />
-                                            <span className="text-sm font-medium text-gray-700">Pizzaria (Frações 1/2, 1/3)</span>
-                                         </label>
-                                    </div>
-                                    {newProduct.pricingMode === 'pizza' && (
-                                         <p className="text-xs text-blue-600 mt-2 flex items-center gap-1">
-                                            <Info className="w-4 h-4 shrink-0" /> Se o cliente selecionar mais de um item no grupo, o sistema fará a divisão proporcional.
-                                        </p>
-                                    )}
-                                </div>
-
-                                 <div>
+                                <div>
                                     <label className="text-xs font-bold text-gray-500 uppercase ml-1">Preço (R$)</label>
-                                    <input 
-                                         type="number"
-                                        value={newProduct.price || ''} 
-                                        onChange={e => setNewProduct({...newProduct, price: parseFloat(e.target.value)})}
-                                        className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 mt-1 focus:ring-2 focus:ring-red-500 outline-none" 
-                                         placeholder="0.00" 
-                                    />
-                                 </div>
+                                    <input type="number" inputMode="decimal" step="0.01" min="0" value={newProduct.price || ''} onChange={e => setNewProduct({...newProduct, price: parseFloat(e.target.value)})} className={PRODUCT_FIELD_CLS} placeholder="0.00" />
+                                </div>
                                 <div>
                                     <label className="text-xs font-bold text-gray-500 uppercase ml-1">Categoria</label>
-                                     <select 
-                                        value={newProduct.category || ''} 
-                                        onChange={e => setNewProduct({...newProduct, category: e.target.value})}
-                                        className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 mt-1 focus:ring-2 focus:ring-red-500 outline-none"
-                                     >
+                                    <select value={newProduct.category || ''} onChange={e => setNewProduct({...newProduct, category: e.target.value})} className={PRODUCT_FIELD_CLS}>
                                         <option value="">Selecione</option>
-                                         {COMPANY_CATEGORIES.map(cat => (
-                                            <option key={cat} value={cat}>{cat}</option>
-                                        ))}
+                                        {COMPANY_CATEGORIES.map(cat => (<option key={cat} value={cat}>{cat}</option>))}
                                     </select>
                                 </div>
                             </div>
-                             
-                             <div className="bg-gray-50 rounded-xl p-3 border border-gray-200">
-                                <div className="flex justify-between items-center mb-2">
-                                     <h4 className="font-bold text-sm text-gray-700">Complementos / Grupos</h4>
-                                    <button onClick={addGroup} className="text-xs bg-gray-200 hover:bg-gray-300 px-2 py-1 rounded font-bold">+ Grupo</button>
-                                 </div>
-                                
-                                {newProduct.groups?.map((group, idx) => (
-                                     <div key={idx} className="bg-white border border-gray-200 rounded-lg p-3 mb-2">
-                                        <div className="flex justify-between mb-2">
-                                             <input value={group.name} onChange={e => {
-                                                const g = [...(newProduct.groups || [])]; g[idx].name = e.target.value; setNewProduct({...newProduct, groups: g});
-                                            }} className="font-bold text-sm border-b border-dashed border-gray-300 w-2/3" placeholder="Nome do Grupo (Ex: Sabores)" />
-                                            <Trash2 onClick={() => removeGroup(idx)} className="w-4 h-4 text-gray-400 hover:text-red-500 cursor-pointer" />
-                                         </div>
-                                        <div className="flex gap-2 mb-2 items-center">
-                                             <input type="number" placeholder="Min" className="w-12 text-xs border rounded px-1" value={group.min} onChange={e => {
-                                                const g = [...(newProduct.groups || [])];
-                                                g[idx].min = parseInt(e.target.value); setNewProduct({...newProduct, groups: g});
-                                            }}/>
-                                            <input type="number" placeholder="Max" className="w-12 text-xs border rounded px-1" value={group.max} onChange={e => {
-                                                 const g = [...(newProduct.groups || [])]; g[idx].max = parseInt(e.target.value);
-                                                setNewProduct({...newProduct, groups: g});
-                                            }}/>
-                                            
-                                             <label className="flex items-center gap-1 text-xs text-gray-600 ml-2 cursor-pointer">
-                                                <input 
-                                                     type="checkbox" 
-                                                     checked={group.dividePrice || false} 
-                                                    onChange={e => {
-                                                         const g = [...(newProduct.groups || [])];
-                                                        g[idx].dividePrice = e.target.checked; 
-                                                        setNewProduct({...newProduct, groups: g});
-                                                    }}
-                                                    className="text-red-600 focus:ring-red-500 rounded"
-                                                 />
-                                                Divide o preço? (ex: Sabores)
+
+                            <div>
+                                <label className="text-xs font-bold text-gray-500 uppercase ml-1">Código de barras (opcional)</label>
+                                <div className="flex gap-2">
+                                    <input
+                                        value={(newProduct as any).barcode || ''}
+                                        onChange={e => setNewProduct({...newProduct, barcode: e.target.value.trim()} as any)}
+                                        onKeyDown={e => { if (e.key === 'Enter') e.preventDefault(); }}
+                                        className={`${PRODUCT_FIELD_CLS} font-mono`}
+                                        placeholder="Bipe aqui ou digite"
+                                        autoComplete="off"
+                                    />
+                                    <BarcodeCameraButton onDetected={code => setNewProduct(prev => ({...prev, barcode: code.trim()} as any))} />
+                                </div>
+                                <p className="text-[11px] text-gray-400 mt-1 ml-1">Com o código cadastrado, o produto é lançado sozinho ao bipar no PDV e no Dine-in.</p>
+                            </div>
+
+                            <div>
+                                <label className="text-xs font-bold text-gray-500 uppercase ml-1">Descrição</label>
+                                <textarea value={newProduct.description || ''} onChange={e => setNewProduct({...newProduct, description: e.target.value})} className={`${PRODUCT_FIELD_CLS} h-24 resize-none`} placeholder="Ingredientes e detalhes..." />
+                            </div>
+
+                            <label className="flex items-center gap-3 cursor-pointer bg-gray-50 px-4 py-3.5 rounded-xl border border-gray-200 hover:border-red-300 transition-colors">
+                                <input type="checkbox" checked={newProduct.isAvailable !== false} onChange={e => setNewProduct({...newProduct, isAvailable: e.target.checked})} className="w-5 h-5 text-red-600 rounded focus:ring-red-500 cursor-pointer" />
+                                <span className="text-sm font-bold text-gray-700">Disponível para venda</span>
+                            </label>
+
+                            {/* Complementos */}
+                            <div className="bg-gray-50 rounded-xl p-3 border border-gray-200 space-y-3">
+                                <div className="flex justify-between items-center">
+                                    <h4 className="font-bold text-sm text-gray-700">Complementos / Grupos</h4>
+                                    <button onClick={addGroup} className="text-sm bg-gray-900 text-white px-3 py-2 rounded-lg font-bold active:scale-95">+ Grupo</button>
+                                </div>
+
+                                {(newProduct.groups?.length || 0) > 0 && (
+                                    <div>
+                                        <label className="text-[11px] font-bold text-gray-500 uppercase">Como calcular o preço</label>
+                                        <div className="flex flex-col sm:flex-row lg:flex-col gap-2 mt-1">
+                                            <label className="flex items-center gap-2 cursor-pointer bg-white px-3 py-2.5 rounded-lg border border-gray-200 hover:border-red-300 transition-colors">
+                                                <input type="radio" name="pricingMode" checked={newProduct.pricingMode === 'default' || !newProduct.pricingMode} onChange={() => setNewProduct({...newProduct, pricingMode: 'default'})} className="text-red-600 focus:ring-red-500" />
+                                                <span className="text-sm font-medium text-gray-700">Padrão (soma tudo)</span>
                                             </label>
-                                        
-                                             <button onClick={() => addOptionToGroup(idx)} className="text-xs text-blue-600 font-bold ml-auto">+ Opção</button>
+                                            <label className="flex items-center gap-2 cursor-pointer bg-white px-3 py-2.5 rounded-lg border border-gray-200 hover:border-red-300 transition-colors">
+                                                <input type="radio" name="pricingMode" checked={newProduct.pricingMode === 'pizza'} onChange={() => setNewProduct({...newProduct, pricingMode: 'pizza'})} className="text-red-600 focus:ring-red-500" />
+                                                <span className="text-sm font-medium text-gray-700">Pizzaria (frações 1/2, 1/3)</span>
+                                            </label>
                                         </div>
+                                        {newProduct.pricingMode === 'pizza' && (
+                                            <p className="text-xs text-blue-600 mt-2 flex items-start gap-1">
+                                                <Info className="w-4 h-4 shrink-0" /> Se o cliente escolher mais de um item no grupo, o preço é dividido proporcionalmente.
+                                            </p>
+                                        )}
+                                    </div>
+                                )}
+
+                                {newProduct.groups?.map((group, idx) => (
+                                    <div key={idx} className="bg-white border border-gray-200 rounded-xl p-3 space-y-3">
+                                        <div className="flex items-center gap-2">
+                                            <input
+                                                value={group.name}
+                                                onChange={e => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], name: e.target.value }; setNewProduct({...newProduct, groups: g}); }}
+                                                className="flex-1 min-w-0 font-bold text-base lg:text-sm border-b border-dashed border-gray-300 py-1 outline-none focus:border-red-400"
+                                                placeholder="Nome do grupo (Ex: Sabores)"
+                                            />
+                                            <button onClick={() => removeGroup(idx)} className="p-2 text-gray-400 hover:text-red-500" aria-label="Remover grupo"><Trash2 className="w-5 h-5" /></button>
+                                        </div>
+
+                                        <div className="grid grid-cols-2 gap-2">
+                                            <div>
+                                                <label className="text-[10px] font-bold text-gray-500 uppercase">Mínimo</label>
+                                                <input type="number" inputMode="numeric" min={0} className="w-full text-base lg:text-sm border rounded-lg px-3 py-2" value={Number.isNaN(group.min as any) ? '' : group.min}
+                                                    onChange={e => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], min: parseInt(e.target.value) }; setNewProduct({...newProduct, groups: g}); }} />
+                                            </div>
+                                            <div>
+                                                <label className="text-[10px] font-bold text-gray-500 uppercase">Máximo</label>
+                                                <input type="number" inputMode="numeric" min={1} className="w-full text-base lg:text-sm border rounded-lg px-3 py-2" value={Number.isNaN(group.max as any) ? '' : group.max}
+                                                    onChange={e => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], max: parseInt(e.target.value) }; setNewProduct({...newProduct, groups: g}); }} />
+                                            </div>
+                                        </div>
+
+                                        <label className="flex items-center gap-2 text-sm text-gray-600 cursor-pointer">
+                                            <input type="checkbox" checked={group.dividePrice || false}
+                                                onChange={e => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], dividePrice: e.target.checked }; setNewProduct({...newProduct, groups: g}); }}
+                                                className="w-4 h-4 text-red-600 focus:ring-red-500 rounded" />
+                                            Divide o preço entre as opções (ex: sabores)
+                                        </label>
+
                                         {group.options.map((opt, oIdx) => (
-                                            <div key={oIdx} className="flex flex-col gap-2 mb-2 p-2 bg-gray-50 border border-gray-100 rounded-lg">
-                                                 <div className="flex gap-2 items-center">
-                                                    <input className="flex-1 text-xs border rounded px-2 py-1" placeholder="Opção (Ex: Calabresa)" value={opt.name} onChange={e => updateOption(idx, oIdx, 'name', e.target.value)} />
-                                                     <input className="w-16 text-xs border rounded px-2 py-1" placeholder="R$" type="number" value={opt.price} onChange={e => updateOption(idx, oIdx, 'price', parseFloat(e.target.value))} />
-                                      
-                                                     <button 
+                                            <div key={oIdx} className="p-2 bg-gray-50 border border-gray-100 rounded-lg space-y-2">
+                                                <div className="flex gap-2">
+                                                    <input className="flex-1 min-w-0 text-base lg:text-sm border rounded-lg px-3 py-2" placeholder="Opção (Ex: Calabresa)" value={opt.name} onChange={e => updateOption(idx, oIdx, 'name', e.target.value)} />
+                                                    <input className="w-24 text-base lg:text-sm border rounded-lg px-3 py-2" placeholder="R$" type="number" inputMode="decimal" step="0.01" value={Number.isNaN(opt.price as any) ? '' : opt.price} onChange={e => updateOption(idx, oIdx, 'price', parseFloat(e.target.value))} />
+                                                </div>
+                                                <div className="flex justify-between items-center">
+                                                    <button
                                                         onClick={() => {
-                                                             const compStr = prompt("Ficha Técnica: Digite o ID do insumo e a quantidade, separados por vírgula. \n\nExemplo para vincular 0.5kg de algo: \n0a1b2c3d-4e5f...,0.5");
+                                                            const compStr = prompt("Ficha Técnica: Digite o ID do insumo e a quantidade, separados por vírgula. \n\nExemplo para vincular 0.5kg de algo: \n0a1b2c3d-4e5f...,0.5");
                                                             if (compStr) {
-                                                                 const [invId, amount] = compStr.split(',');
+                                                                const [invId, amount] = compStr.split(',');
                                                                 if (invId && amount) {
                                                                     const g = [...(newProduct.groups || [])];
-                                                                     if (!(g[idx].options[oIdx] as any).compositions) (g[idx].options[oIdx] as any).compositions = [];
-                                                                     (g[idx].options[oIdx] as any).compositions.push({ inventoryItemId: invId.trim(), amount: parseFloat(amount) });
+                                                                    if (!(g[idx].options[oIdx] as any).compositions) (g[idx].options[oIdx] as any).compositions = [];
+                                                                    (g[idx].options[oIdx] as any).compositions.push({ inventoryItemId: invId.trim(), amount: parseFloat(amount) });
                                                                     setNewProduct({...newProduct, groups: g});
                                                                     alert("Insumo atrelado ao sabor com sucesso!");
                                                                 }
                                                             }
-                                                         }} 
-                                                        className="text-[10px] bg-red-100 text-red-700 px-2 py-1 rounded font-bold hover:bg-red-200"
-                                                     >
+                                                        }}
+                                                        className="text-xs bg-red-100 text-red-700 px-3 py-2 rounded-lg font-bold hover:bg-red-200"
+                                                    >
                                                         + Receita {((opt as any).compositions?.length || 0) > 0 ? `(${(opt as any).compositions?.length})` : ''}
                                                     </button>
-                                                 </div>
+                                                    <button
+                                                        onClick={() => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], options: g[idx].options.filter((_, i) => i !== oIdx) }; setNewProduct({...newProduct, groups: g}); }}
+                                                        className="text-xs text-gray-500 hover:text-red-600 px-2 py-2 flex items-center gap-1"
+                                                    >
+                                                        <Trash2 className="w-4 h-4" /> Remover
+                                                    </button>
+                                                </div>
                                             </div>
                                         ))}
-                                     </div>
+
+                                        <button onClick={() => addOptionToGroup(idx)} className="w-full py-2.5 text-sm text-blue-600 font-bold border border-dashed border-blue-300 rounded-lg active:bg-blue-50">+ Adicionar opção</button>
+                                    </div>
                                 ))}
-                             </div>
 
-                             <div className="bg-gradient-to-r from-indigo-50 to-purple-50 p-4 rounded-xl border border-indigo-100">
-                                <div className="flex justify-between items-center mb-2">
-                                    <h4 className="font-bold text-indigo-900 text-xs uppercase flex items-center gap-1">
-                                         <Wand2 className="w-3 h-3" /> Estúdio de IA
-                                    </h4>
-                                 </div>
-                                <p className="text-xs text-indigo-800 mb-3 leading-relaxed">
-                                    A IA melhorará a iluminação, cor e nitidez da foto atual, mantendo o prato real.
-                                </p>
-                                <button 
-                                    onClick={handleEnhanceImage} 
-                                    disabled={generatingAi || !productImagePreview} 
-                                    className={`w-full text-xs font-bold py-2.5 rounded-lg flex items-center justify-center gap-2 transition-all ${generatingAi ? 'bg-indigo-100 text-indigo-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'}`}
-                                >
-                                     {generatingAi ? (
-                                        <><Loader2 className="w-3 h-3 animate-spin" /> Tratando Imagem...</>
-                                    ) : (
-                                         <><Sparkles className="w-3 h-3" /> Melhorar Foto com IA</>
-                                    )}
-                                </button>
-                             </div>
-
-                            <button 
-                                onClick={handleSaveProduct} 
-                                disabled={savingProduct}
-                                 className={`w-full text-white font-bold py-3 rounded-xl hover:opacity-90 transition-all shadow-lg shadow-gray-200 flex items-center justify-center gap-2 ${savingProduct ? 'bg-gray-400 cursor-not-allowed' : editingProductId ? 'bg-blue-600' : 'bg-gray-900'}`}
-                            >
-                                {savingProduct ? (
-                                    <><Loader2 className="w-4 h-4 animate-spin" /> Enviando imagem...</>
-                                ) : (
-                                    editingProductId ? 'Atualizar Produto' : 'Salvar Produto'
+                                {(newProduct.groups?.length || 0) === 0 && (
+                                    <p className="text-xs text-gray-400">Use grupos para sabores, adicionais, tamanhos etc. Sem grupos, o produto é vendido direto.</p>
                                 )}
-                            </button>
+                            </div>
+
+                            <div className="bg-gradient-to-r from-indigo-50 to-purple-50 p-4 rounded-xl border border-indigo-100">
+                                <h4 className="font-bold text-indigo-900 text-xs uppercase flex items-center gap-1 mb-2">
+                                    <Wand2 className="w-3 h-3" /> Estúdio de IA
+                                </h4>
+                                <p className="text-xs text-indigo-800 mb-3 leading-relaxed">A IA melhorará a iluminação, cor e nitidez da foto atual, mantendo o prato real.</p>
+                                <button
+                                    onClick={handleEnhanceImage}
+                                    disabled={generatingAi || !productImagePreview}
+                                    className={`w-full text-sm font-bold py-3 rounded-lg flex items-center justify-center gap-2 transition-all ${generatingAi ? 'bg-indigo-100 text-indigo-400 cursor-not-allowed' : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm'}`}
+                                >
+                                    {generatingAi ? (<><Loader2 className="w-4 h-4 animate-spin" /> Tratando Imagem...</>) : (<><Sparkles className="w-4 h-4" /> Melhorar Foto com IA</>)}
+                                </button>
+                            </div>
+
+                            {/* Salvar: barra fixa no rodapé no celular */}
+                            <div className="fixed bottom-0 inset-x-0 z-20 bg-white border-t border-gray-200 p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:static lg:z-auto lg:border-0 lg:p-0 lg:bg-transparent">
+                                <button
+                                    onClick={handleSaveProduct}
+                                    disabled={savingProduct}
+                                    className={`w-full text-white font-bold py-4 lg:py-3 rounded-xl hover:opacity-90 transition-all shadow-lg shadow-gray-200 flex items-center justify-center gap-2 ${savingProduct ? 'bg-gray-400 cursor-not-allowed' : editingProductId ? 'bg-blue-600' : 'bg-gray-900'}`}
+                                >
+                                    {savingProduct ? (<><Loader2 className="w-4 h-4 animate-spin" /> Enviando imagem...</>) : (editingProductId ? 'Atualizar Produto' : 'Salvar Produto')}
+                                </button>
+                            </div>
                         </div>
                     </div>
-                    
-                     <div className="lg:col-span-2 space-y-6">
+
+                    <div className="lg:col-span-2 space-y-6">
                         <div className="flex justify-between items-center">
                             <h2 className="text-2xl font-bold text-gray-800">Cardápio Atual</h2>
                              <div className="flex gap-2">
                                 <span className="text-sm font-medium text-gray-500 bg-white px-3 py-1 rounded-full border border-gray-200">Total: {products.length} itens</span>
+                                <button onClick={() => setProductFormOpen(true)} className="lg:hidden flex items-center gap-1 bg-gray-900 text-white text-sm font-bold px-4 py-1.5 rounded-full active:scale-95"><Plus className="w-4 h-4" /> Novo</button>
                             </div>
                         </div>
 

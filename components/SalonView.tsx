@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Product, Company } from '../types';
 import {
-    Plus, Minus, Trash2, X, Search, ScanLine, Users, Clock, ArrowLeft, ArrowRightLeft,
+    Plus, Minus, Trash2, X, Search, Users, Clock, ArrowLeft, ArrowRightLeft, ChevronUp,
     Settings2, Loader2, Receipt, Banknote, CreditCard, QrCode, CheckCircle, RefreshCw
 } from 'lucide-react';
 import { supabase } from '../services/supabaseClient';
-import { ProductOptionsModal, processGroupedOptions, parseScanInput, findProductByScan, beep } from './posUtils';
+import { ProductOptionsModal, processGroupedOptions, findProductByScan, beep, useBarcodeScanner, useToast, Toast, DINE_IN_LABEL } from './posUtils';
 
 /**
  * SALÃO: mesas, comandas e consumo.
@@ -63,9 +63,8 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
     const [category, setCategory] = useState('Todos');
     const [optionsProduct, setOptionsProduct] = useState<Product | null>(null);
     const pendingQtyRef = useRef(1);
-    const scanRef = useRef<HTMLInputElement>(null);
-    const [scanValue, setScanValue] = useState('');
-    const [scanFeedback, setScanFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+    const { toast, showToast } = useToast();
+    const [consumoOpen, setConsumoOpen] = useState(false);
     const [, forceTick] = useState(0);
 
     // ------------------------------------------------------------------ dados
@@ -181,6 +180,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
             if (existing) {
                 const q = existing.quantity + qty;
                 setItems(prev => prev.map(i => i.id === existing.id ? { ...i, quantity: q } : i));
+                showToast('ok', `${product.name} • ${q}x`);
                 const { error } = await supabase.from('salon_tab_items').update({ quantity: q }).eq('id', existing.id);
                 if (error) { alert('Erro ao atualizar item: ' + error.message); load(); }
                 return;
@@ -191,6 +191,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
             quantity: qty, price, selectedOptions: formattedOptions, note: null, createdAt: new Date().toISOString(),
         };
         setItems(prev => [...prev, row]);
+        showToast('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name} adicionado`);
         const { error } = await supabase.from('salon_tab_items').insert([row]);
         if (error) { alert('Erro ao lançar item: ' + error.message); load(); }
     };
@@ -217,24 +218,14 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         else addItem(product, [], 1);
     };
 
-    const showFeedback = (type: 'ok' | 'error', text: string) => {
-        setScanFeedback({ type, text });
-        setTimeout(() => setScanFeedback(null), type === 'ok' ? 2500 : 4000);
-    };
-
-    const handleScan = () => {
-        const raw = scanValue;
-        setScanValue('');
-        if (!raw.trim()) return;
-        const { qty, code } = parseScanInput(raw);
-        const product = findProductByScan(products, code);
-        if (!product) { beep(false); showFeedback('error', `Código não encontrado: ${code}`); return; }
-        if (!product.isAvailable) { beep(false); showFeedback('error', `${product.name} está indisponível.`); return; }
+    const handleScan = (rawCode: string) => {
+        if (!selectedTab) { beep(false); showToast('error', 'Abra uma mesa para lançar itens'); return; }
+        const product = findProductByScan(products, rawCode);
+        if (!product) { beep(false); showToast('error', `Código não encontrado: ${rawCode}`); return; }
+        if (!product.isAvailable) { beep(false); showToast('error', `${product.name} está indisponível`); return; }
         beep(true);
-        if (product.groups && product.groups.length > 0) { pendingQtyRef.current = qty; setOptionsProduct(product); return; }
-        addItem(product, [], qty);
-        showFeedback('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name}`);
-        scanRef.current?.focus();
+        if (product.groups && product.groups.length > 0) { pendingQtyRef.current = 1; setOptionsProduct(product); return; }
+        addItem(product, [], 1); // cai direto no consumo da mesa
     };
 
     const handleCancelTab = async () => {
@@ -274,6 +265,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
     const people = Number(splitCount) || selectedTab?.guests || 0;
 
     const openCloseModal = () => {
+        setConsumoOpen(false);
         setDiscount(''); setReceivedAmount(''); setSplitCount(selectedTab?.guests || ''); setPayMethod('card');
         setClosing(true);
     };
@@ -347,54 +339,106 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         return (category === 'Todos' || p.category === category) && (!q || p.name.toLowerCase().includes(q));
     }), [products, search, category]);
 
+    useBarcodeScanner(handleScan, !optionsProduct && !closing && !transferring && !openingTable && !configOpen);
+
     if (loading) {
         return <div className="flex-1 flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-red-600" /></div>;
     }
 
     // ----------------------- tela da comanda (mesa selecionada)
     if (selectedTab) {
+        const itemCount = selectedItems.reduce((a, i) => a + i.quantity, 0);
+
+        const consumptionHeader = (onClose?: () => void) => (
+            <div className="p-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+                <h3 className="font-bold text-gray-900 flex items-center gap-2"><Receipt className="w-5 h-5 text-red-600" /> Consumo • Mesa {selectedTab.tableNumber}</h3>
+                <div className="flex gap-2">
+                    <button onClick={() => setTransferring(true)} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" title="Transferir de mesa"><ArrowRightLeft className="w-4 h-4" /></button>
+                    <button onClick={load} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" title="Atualizar"><RefreshCw className="w-4 h-4" /></button>
+                    {onClose && <button onClick={onClose} className="p-2 rounded-lg bg-gray-900 text-white" title="Fechar"><X className="w-4 h-4" /></button>}
+                </div>
+            </div>
+        );
+
+        const consumptionBody = (
+            <>
+                <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50 min-h-[120px]">
+                    {selectedItems.length === 0 ? (
+                        <p className="text-center text-gray-400 mt-8 text-sm">Nenhum item lançado.</p>
+                    ) : selectedItems.map(i => (
+                        <div key={i.id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm">
+                            <div className="flex justify-between items-start gap-2">
+                                <span className="font-bold text-gray-800 text-sm leading-tight">{i.productName}</span>
+                                <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
+                            </div>
+                            {i.selectedOptions?.length > 0 && (
+                                <p className="text-[11px] text-gray-500 mt-1 leading-tight">{i.selectedOptions.map((o: any) => `+ ${o.name || o.optionName}`).join(', ')}</p>
+                            )}
+                            <div className="flex justify-between items-center mt-2">
+                                <span className="font-bold text-red-600 text-sm">{money(i.price * i.quantity)}</span>
+                                <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg p-1">
+                                    <button onClick={() => changeQty(i, -1)} className="p-2 hover:bg-white rounded"><Minus className="w-4 h-4" /></button>
+                                    <span className="text-sm font-bold w-5 text-center">{i.quantity}</span>
+                                    <button onClick={() => changeQty(i, 1)} className="p-2 hover:bg-white rounded"><Plus className="w-4 h-4" /></button>
+                                </div>
+                            </div>
+                        </div>
+                    ))}
+                </div>
+
+                <div className="p-4 border-t border-gray-200 bg-white shrink-0 space-y-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
+                    <div className="flex justify-between items-center">
+                        <span className="text-sm font-bold text-gray-500 uppercase">Subtotal</span>
+                        <span className="text-2xl font-black text-gray-900">{money(selectedSubtotal)}</span>
+                    </div>
+                    <div className="flex gap-2">
+                        {selectedItems.length === 0 && (
+                            <button onClick={handleCancelTab} className="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold text-sm hover:bg-gray-200">Cancelar</button>
+                        )}
+                        <button
+                            onClick={openCloseModal}
+                            disabled={selectedItems.length === 0}
+                            className={`flex-1 py-3.5 rounded-xl font-black text-lg ${selectedItems.length === 0 ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200'}`}
+                        >
+                            Fechar conta
+                        </button>
+                    </div>
+                </div>
+            </>
+        );
+
         return (
             <div className="flex flex-col md:flex-row flex-1 min-h-0 bg-gray-100 overflow-hidden">
+                <Toast toast={toast} />
+
                 <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
-                    <div className="bg-white p-4 border-b border-gray-200 space-y-3">
-                        <div className="flex items-center gap-3">
-                            <button onClick={() => setSelectedTabId(null)} className="p-2 bg-gray-100 hover:bg-gray-200 rounded-xl"><ArrowLeft className="w-5 h-5" /></button>
-                            <div>
-                                <h2 className="text-lg font-black text-gray-900 leading-tight">Mesa {selectedTab.tableNumber}{selectedTab.customerName ? ` • ${selectedTab.customerName}` : ''}</h2>
+                    {/* Cabeçalho compacto */}
+                    <div className="bg-white px-3 py-3 sm:p-4 border-b border-gray-200 space-y-2 shrink-0">
+                        <div className="flex items-center gap-2">
+                            <button onClick={() => setSelectedTabId(null)} className="p-2 bg-gray-100 hover:bg-gray-200 rounded-xl shrink-0"><ArrowLeft className="w-5 h-5" /></button>
+                            <div className="min-w-0 flex-1">
+                                <h2 className="text-base sm:text-lg font-black text-gray-900 leading-tight truncate">Mesa {selectedTab.tableNumber}{selectedTab.customerName ? ` • ${selectedTab.customerName}` : ''}</h2>
                                 <p className="text-xs text-gray-500 flex items-center gap-3">
                                     <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {fmtElapsed(minutesSince(selectedTab.openedAt))}</span>
                                     {selectedTab.guests ? <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {selectedTab.guests} pessoas</span> : null}
                                 </p>
                             </div>
+                            <button onClick={() => setTransferring(true)} className="md:hidden p-2 bg-gray-100 rounded-xl text-gray-600 shrink-0" title="Transferir de mesa"><ArrowRightLeft className="w-5 h-5" /></button>
                         </div>
-                        <div className="relative">
-                            <ScanLine className="absolute left-3 top-3 w-5 h-5 text-red-500" />
-                            <input
-                                ref={scanRef}
-                                value={scanValue}
-                                onChange={e => setScanValue(e.target.value)}
-                                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleScan(); } }}
-                                placeholder="Bipar código de barras (Enter)"
-                                className="w-full bg-red-50 border-2 border-red-200 focus:border-red-500 rounded-xl pl-10 pr-4 py-2.5 text-sm font-bold outline-none"
-                            />
-                        </div>
-                        {scanFeedback && (
-                            <div className={`text-sm font-bold px-3 py-2 rounded-lg border ${scanFeedback.type === 'ok' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>{scanFeedback.text}</div>
-                        )}
-                        <div className="flex flex-col sm:flex-row gap-3">
-                            <div className="relative flex-1">
-                                <Search className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
-                                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar produto..." className="w-full bg-gray-100 rounded-xl pl-10 pr-4 py-2.5 text-sm font-medium outline-none focus:ring-2 focus:ring-red-500" />
+                        <div className="flex flex-col sm:flex-row gap-2">
+                            <div className="relative sm:flex-1">
+                                <Search className="absolute left-3 top-2.5 w-5 h-5 text-gray-400" />
+                                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar produto..." className="w-full bg-gray-100 rounded-xl pl-10 pr-4 py-2.5 text-base sm:text-sm font-medium outline-none focus:ring-2 focus:ring-red-500" />
                             </div>
                             <div className="overflow-x-auto flex items-center gap-2 no-scrollbar">
                                 {categories.map(c => (
-                                    <button key={c} onClick={() => setCategory(c)} className={`whitespace-nowrap px-4 py-2 rounded-xl text-sm font-bold ${category === c ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{c}</button>
+                                    <button key={c} onClick={() => setCategory(c)} className={`whitespace-nowrap px-4 py-2 rounded-xl text-sm font-bold shrink-0 ${category === c ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{c}</button>
                                 ))}
                             </div>
                         </div>
                     </div>
 
-                    <div className="flex-1 overflow-y-auto p-4">
+                    <div className="flex-1 overflow-y-auto p-3 sm:p-4 pb-28 md:pb-4">
                         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
                             {filteredProducts.map(p => (
                                 <button
@@ -403,12 +447,12 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                                     disabled={!p.isAvailable}
                                     className={`text-left bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden hover:shadow-md hover:border-red-200 active:scale-95 transition-all ${!p.isAvailable ? 'opacity-40 grayscale cursor-not-allowed' : ''}`}
                                 >
-                                    <div className="h-24 bg-gray-100"><img src={p.image} alt={p.name} className="w-full h-full object-cover" /></div>
+                                    <div className="h-20 sm:h-24 bg-gray-100"><img src={p.image} alt={p.name} className="w-full h-full object-cover" /></div>
                                     <div className="p-3">
-                                        <h3 className="font-bold text-gray-800 text-xs sm:text-sm line-clamp-2 leading-tight">{p.name}</h3>
+                                        <h3 className="font-bold text-gray-800 text-xs sm:text-sm line-clamp-2 leading-tight min-h-[2rem]">{p.name}</h3>
                                         <div className="mt-2 flex justify-between items-center">
                                             <span className="font-black text-gray-900 text-sm">{money(p.price)}</span>
-                                            <span className="w-6 h-6 rounded-full bg-red-50 text-red-600 flex items-center justify-center"><Plus className="w-4 h-4" /></span>
+                                            <span className="w-7 h-7 rounded-full bg-red-50 text-red-600 flex items-center justify-center"><Plus className="w-4 h-4" /></span>
                                         </div>
                                     </div>
                                 </button>
@@ -417,59 +461,29 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                     </div>
                 </div>
 
-                {/* Consumo da mesa */}
-                <div className="w-full md:w-96 bg-white border-l border-gray-200 shadow-xl flex flex-col max-h-[55vh] md:max-h-none">
-                    <div className="p-4 border-b border-gray-100 flex items-center justify-between shrink-0">
-                        <h3 className="font-bold text-gray-900 flex items-center gap-2"><Receipt className="w-5 h-5 text-red-600" /> Consumo</h3>
-                        <div className="flex gap-2">
-                            <button onClick={() => setTransferring(true)} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" title="Transferir de mesa"><ArrowRightLeft className="w-4 h-4" /></button>
-                            <button onClick={load} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" title="Atualizar"><RefreshCw className="w-4 h-4" /></button>
-                        </div>
-                    </div>
-
-                    <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50">
-                        {selectedItems.length === 0 ? (
-                            <p className="text-center text-gray-400 mt-8 text-sm">Nenhum item lançado.</p>
-                        ) : selectedItems.map(i => (
-                            <div key={i.id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm">
-                                <div className="flex justify-between items-start gap-2">
-                                    <span className="font-bold text-gray-800 text-sm leading-tight">{i.productName}</span>
-                                    <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
-                                </div>
-                                {i.selectedOptions?.length > 0 && (
-                                    <p className="text-[10px] text-gray-500 mt-1 leading-tight">{i.selectedOptions.map((o: any) => `+ ${o.name || o.optionName}`).join(', ')}</p>
-                                )}
-                                <div className="flex justify-between items-center mt-2">
-                                    <span className="font-bold text-red-600 text-sm">{money(i.price * i.quantity)}</span>
-                                    <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg p-1">
-                                        <button onClick={() => changeQty(i, -1)} className="p-1 hover:bg-white rounded"><Minus className="w-3 h-3" /></button>
-                                        <span className="text-xs font-bold w-5 text-center">{i.quantity}</span>
-                                        <button onClick={() => changeQty(i, 1)} className="p-1 hover:bg-white rounded"><Plus className="w-3 h-3" /></button>
-                                    </div>
-                                </div>
-                            </div>
-                        ))}
-                    </div>
-
-                    <div className="p-4 border-t border-gray-200 bg-white shrink-0 space-y-3">
-                        <div className="flex justify-between items-center">
-                            <span className="text-sm font-bold text-gray-500 uppercase">Subtotal</span>
-                            <span className="text-2xl font-black text-gray-900">{money(selectedSubtotal)}</span>
-                        </div>
-                        <div className="flex gap-2">
-                            {selectedItems.length === 0 && (
-                                <button onClick={handleCancelTab} className="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold text-sm hover:bg-gray-200">Cancelar</button>
-                            )}
-                            <button
-                                onClick={openCloseModal}
-                                disabled={selectedItems.length === 0}
-                                className={`flex-1 py-3 rounded-xl font-black text-lg ${selectedItems.length === 0 ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200'}`}
-                            >
-                                Fechar conta
-                            </button>
-                        </div>
-                    </div>
+                {/* Consumo: painel fixo no PC */}
+                <div className="hidden md:flex w-96 bg-white border-l border-gray-200 shadow-xl flex-col min-h-0">
+                    {consumptionHeader()}
+                    {consumptionBody}
                 </div>
+
+                {/* Consumo: botão fixo + gaveta no celular */}
+                <div className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-gray-200 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-10px_20px_rgba(0,0,0,0.1)]">
+                    <button onClick={() => setConsumoOpen(true)} className="w-full bg-red-600 text-white rounded-xl px-4 py-3.5 flex justify-between items-center font-bold shadow-lg shadow-red-200 active:scale-95 transition-transform">
+                        <span className="flex items-center gap-2"><Receipt className="w-5 h-5" /> Consumo <span className="bg-red-700 px-2 py-0.5 rounded text-sm">{itemCount}</span></span>
+                        <span className="flex items-center gap-1">{money(selectedSubtotal)} <ChevronUp className="w-5 h-5" /></span>
+                    </button>
+                </div>
+
+                {consumoOpen && (
+                    <div className="md:hidden fixed inset-0 z-50 flex items-end bg-black/50" onClick={() => setConsumoOpen(false)}>
+                        <div className="bg-white w-full rounded-t-3xl max-h-[85vh] flex flex-col overflow-hidden animate-slide-up" onClick={e => e.stopPropagation()}>
+                            <div className="pt-2 flex justify-center shrink-0"><span className="w-10 h-1.5 rounded-full bg-gray-300" /></div>
+                            {consumptionHeader(() => setConsumoOpen(false))}
+                            {consumptionBody}
+                        </div>
+                    </div>
+                )}
 
                 {optionsProduct && (
                     <ProductOptionsModal
@@ -497,8 +511,8 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                 )}
 
                 {closing && (
-                    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
-                        <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl max-h-[92vh] overflow-y-auto">
+                    <div className="fixed inset-0 z-[90] flex items-end sm:items-center justify-center bg-black/60 sm:p-4">
+                        <div className="bg-white rounded-t-3xl sm:rounded-2xl w-full max-w-md shadow-2xl max-h-[92vh] overflow-y-auto">
                             <div className="p-5 border-b border-gray-100 flex justify-between items-center">
                                 <h3 className="font-black text-xl">Fechar conta • Mesa {selectedTab.tableNumber}</h3>
                                 <button onClick={() => setClosing(false)} className="p-2 bg-gray-100 rounded-full"><X className="w-4 h-4" /></button>
@@ -573,9 +587,10 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
 
     return (
         <div className="flex-1 min-h-0 overflow-y-auto bg-gray-100 p-4 sm:p-6">
+            <Toast toast={toast} />
             <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
                 <div>
-                    <h2 className="text-2xl font-black text-gray-900">Salão</h2>
+                    <h2 className="text-2xl font-black text-gray-900">{DINE_IN_LABEL}</h2>
                     <p className="text-sm text-gray-500">{occupiedCount} de {tables.length} mesas ocupadas • {money(openTotal)} em consumo aberto</p>
                 </div>
                 <div className="flex gap-2">
@@ -591,7 +606,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
             {tables.length === 0 && !loadError ? (
                 <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-10 text-center">
                     <p className="font-bold text-gray-700 mb-1">Nenhuma mesa cadastrada</p>
-                    <p className="text-sm text-gray-500 mb-4">Crie as mesas do seu salão para começar a abrir comandas.</p>
+                    <p className="text-sm text-gray-500 mb-4">Crie as mesas do seu estabelecimento para começar a abrir comandas.</p>
                     <button onClick={() => setConfigOpen(true)} className="px-5 py-3 rounded-xl bg-gray-900 text-white font-bold text-sm">Cadastrar mesas</button>
                 </div>
             ) : (

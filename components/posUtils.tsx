@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { X, Camera, CheckCircle, AlertCircle } from 'lucide-react';
 
 /**
  * Utilitários compartilhados entre o PDV (POSView) e o Salão (SalonView).
@@ -197,5 +197,169 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                 </div>
             </div>
         </div>
+    );
+};
+
+
+// ---------------------------------------------------------------------------
+// NOME DO MÓDULO DE MESAS (troque aqui para mudar em todas as telas)
+// ---------------------------------------------------------------------------
+export const DINE_IN_LABEL = 'Dine-in';
+
+// ---------------------------------------------------------------------------
+// LEITOR DE CÓDIGO DE BARRAS AUTOMÁTICO (sem campo na tela)
+// ---------------------------------------------------------------------------
+/**
+ * Leitores USB/Bluetooth funcionam como um teclado que "digita" o código muito rápido e termina com Enter.
+ * Este hook escuta o teclado da janela inteira e só considera "bipagem" quando as teclas chegam em rajada
+ * (menos de 80 ms entre uma e outra) e terminam em Enter. Digitação humana é mais lenta e é ignorada.
+ * Não reage enquanto o foco está em um campo de texto (busca, nome do cliente etc.).
+ */
+export const useBarcodeScanner = (onScan: (code: string) => void, enabled = true) => {
+    const cb = useRef(onScan);
+    cb.current = onScan;
+
+    useEffect(() => {
+        if (!enabled) return;
+        let buffer = '';
+        let last = 0;
+
+        const onKey = (e: KeyboardEvent) => {
+            if (e.ctrlKey || e.metaKey || e.altKey) return;
+            const el = e.target as HTMLElement | null;
+            const tag = el?.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el?.isContentEditable) { buffer = ''; return; }
+
+            const now = Date.now();
+            if (now - last > 80) buffer = '';
+            last = now;
+
+            if (e.key === 'Enter' || e.key === 'Tab') {
+                if (buffer.length >= 4) {
+                    e.preventDefault(); // evita "clicar" no botão que estiver com foco
+                    const code = buffer;
+                    buffer = '';
+                    cb.current(code);
+                } else {
+                    buffer = '';
+                }
+                return;
+            }
+            if (e.key.length === 1) buffer += e.key;
+        };
+
+        window.addEventListener('keydown', onKey, true);
+        return () => window.removeEventListener('keydown', onKey, true);
+    }, [enabled]);
+};
+
+// ---------------------------------------------------------------------------
+// AVISO RÁPIDO (toast) discreto, no topo da tela
+// ---------------------------------------------------------------------------
+export type ToastState = { type: 'ok' | 'error'; text: string } | null;
+
+export const useToast = () => {
+    const [toast, setToast] = useState<ToastState>(null);
+    const timer = useRef<number | null>(null);
+
+    const showToast = useCallback((type: 'ok' | 'error', text: string) => {
+        setToast({ type, text });
+        if (timer.current) window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setToast(null), type === 'ok' ? 1800 : 3500);
+    }, []);
+
+    useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current); }, []);
+    return { toast, showToast };
+};
+
+export const Toast: React.FC<{ toast: ToastState }> = ({ toast }) => {
+    if (!toast) return null;
+    const ok = toast.type === 'ok';
+    return (
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[120] pointer-events-none w-[calc(100%-2rem)] max-w-sm">
+            <div className={`flex items-center gap-2 px-4 py-3 rounded-xl shadow-xl text-sm font-bold text-white ${ok ? 'bg-green-600' : 'bg-red-600'}`}>
+                {ok ? <CheckCircle className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+                <span className="truncate">{toast.text}</span>
+            </div>
+        </div>
+    );
+};
+
+// ---------------------------------------------------------------------------
+// LER CÓDIGO PELA CÂMERA DO CELULAR (cadastro de produto)
+// Só aparece em navegadores que suportam BarcodeDetector (Chrome no Android, por exemplo).
+// ---------------------------------------------------------------------------
+export const BarcodeCameraButton: React.FC<{ onDetected: (code: string) => void }> = ({ onDetected }) => {
+    const supported = typeof window !== 'undefined' && 'BarcodeDetector' in window && !!navigator.mediaDevices?.getUserMedia;
+    const [open, setOpen] = useState(false);
+    const [error, setError] = useState('');
+    const videoRef = useRef<HTMLVideoElement>(null);
+    const onDetectedRef = useRef(onDetected);
+    onDetectedRef.current = onDetected;
+
+    useEffect(() => {
+        if (!open) return;
+        setError('');
+        let stream: MediaStream | null = null;
+        let stopped = false;
+        let timer: number | undefined;
+
+        (async () => {
+            try {
+                stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+                if (stopped) { stream.getTracks().forEach(t => t.stop()); return; }
+                const video = videoRef.current;
+                if (!video) return;
+                video.srcObject = stream;
+                await video.play();
+                const detector = new (window as any).BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'code_128', 'code_39', 'itf'] });
+                const tick = async () => {
+                    if (stopped) return;
+                    try {
+                        const found = await detector.detect(video);
+                        if (found.length > 0 && found[0].rawValue) {
+                            stopped = true;
+                            beep(true);
+                            onDetectedRef.current(String(found[0].rawValue));
+                            setOpen(false);
+                            return;
+                        }
+                    } catch { /* quadro sem código: tenta de novo */ }
+                    timer = window.setTimeout(tick, 250);
+                };
+                tick();
+            } catch {
+                setError('Não foi possível abrir a câmera. Verifique a permissão do navegador.');
+            }
+        })();
+
+        return () => {
+            stopped = true;
+            if (timer) window.clearTimeout(timer);
+            stream?.getTracks().forEach(t => t.stop());
+        };
+    }, [open]);
+
+    if (!supported) return null;
+
+    return (
+        <>
+            <button type="button" onClick={() => setOpen(true)} className="shrink-0 w-12 h-12 mt-1 rounded-xl bg-gray-900 text-white flex items-center justify-center active:scale-95" title="Ler com a câmera">
+                <Camera className="w-5 h-5" />
+            </button>
+            {open && (
+                <div className="fixed inset-0 z-[130] bg-black flex flex-col">
+                    <div className="p-4 flex justify-between items-center text-white">
+                        <span className="font-bold">Aponte para o código de barras</span>
+                        <button type="button" onClick={() => setOpen(false)} className="p-2 rounded-full bg-white/20"><X className="w-5 h-5" /></button>
+                    </div>
+                    <div className="flex-1 relative flex items-center justify-center">
+                        <video ref={videoRef} playsInline muted className="w-full h-full object-cover" />
+                        <div className="absolute w-3/4 h-32 border-2 border-red-500 rounded-xl pointer-events-none" />
+                    </div>
+                    {error && <p className="p-4 text-center text-sm font-bold text-red-300">{error}</p>}
+                </div>
+            )}
+        </>
     );
 };
