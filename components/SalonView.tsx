@@ -1,0 +1,682 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Product, Company } from '../types';
+import {
+    Plus, Minus, Trash2, X, Search, ScanLine, Users, Clock, ArrowLeft, ArrowRightLeft,
+    Settings2, Loader2, Receipt, Banknote, CreditCard, QrCode, CheckCircle, RefreshCw
+} from 'lucide-react';
+import { supabase } from '../services/supabaseClient';
+import { ProductOptionsModal, processGroupedOptions, parseScanInput, findProductByScan, beep } from './posUtils';
+
+/**
+ * SALÃO: mesas, comandas e consumo.
+ *
+ * Tabelas usadas (ver migrations_chegoou_novas_funcoes.sql):
+ *  - salon_tables      : mesas do restaurante
+ *  - salon_tabs        : comanda aberta/fechada de uma mesa
+ *  - salon_tab_items   : itens lançados na comanda (1 linha por item, sem corrida entre garçons)
+ *
+ * Ao FECHAR a conta, é criado um pedido em `orders` (origin = 'salon', status = 'delivered'),
+ * então faturamento, histórico e caixa passam a enxergar a venda sem mudar nada neles.
+ * Esses pedidos NÃO aparecem no Kanban de delivery.
+ */
+
+interface SalonViewProps {
+    company: Company;
+    products: Product[];
+}
+
+interface SalonTable { id: string; companyId: string; number: number; label?: string | null; }
+interface SalonTab {
+    id: string; companyId: string; tableId: string; tableNumber: number; status: 'open' | 'closed';
+    customerName?: string | null; guests?: number | null; openedAt: string; closedAt?: string | null; orderId?: string | null;
+}
+interface SalonItem {
+    id: string; tabId: string; companyId: string; productId: string; productName: string;
+    quantity: number; price: number; selectedOptions: any[]; note?: string | null; createdAt: string;
+}
+
+const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+const money = (n: number) => `R$ ${n.toFixed(2)}`;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+const minutesSince = (iso: string) => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
+const fmtElapsed = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m} min`);
+
+const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
+    const [tables, setTables] = useState<SalonTable[]>([]);
+    const [tabs, setTabs] = useState<SalonTab[]>([]);
+    const [items, setItems] = useState<SalonItem[]>([]);
+    const [loading, setLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+
+    const [selectedTabId, setSelectedTabId] = useState<string | null>(null);
+    const [openingTable, setOpeningTable] = useState<SalonTable | null>(null);
+    const [openName, setOpenName] = useState('');
+    const [openGuests, setOpenGuests] = useState<number | ''>('');
+    const [configOpen, setConfigOpen] = useState(false);
+    const [addCount, setAddCount] = useState<number | ''>(5);
+    const [closing, setClosing] = useState(false);
+    const [transferring, setTransferring] = useState(false);
+
+    const [search, setSearch] = useState('');
+    const [category, setCategory] = useState('Todos');
+    const [optionsProduct, setOptionsProduct] = useState<Product | null>(null);
+    const pendingQtyRef = useRef(1);
+    const scanRef = useRef<HTMLInputElement>(null);
+    const [scanValue, setScanValue] = useState('');
+    const [scanFeedback, setScanFeedback] = useState<{ type: 'ok' | 'error'; text: string } | null>(null);
+    const [, forceTick] = useState(0);
+
+    // ------------------------------------------------------------------ dados
+    const load = useCallback(async () => {
+        try {
+            const [t, tb] = await Promise.all([
+                supabase.from('salon_tables').select('*').eq('companyId', company.id).order('number', { ascending: true }),
+                supabase.from('salon_tabs').select('*').eq('companyId', company.id).eq('status', 'open'),
+            ]);
+            if (t.error) throw t.error;
+            if (tb.error) throw tb.error;
+            const openTabs = (tb.data || []) as SalonTab[];
+            setTables((t.data || []) as SalonTable[]);
+            setTabs(openTabs);
+
+            if (openTabs.length > 0) {
+                const it = await supabase.from('salon_tab_items').select('*').in('tabId', openTabs.map(x => x.id)).order('createdAt', { ascending: true });
+                if (it.error) throw it.error;
+                setItems((it.data || []) as SalonItem[]);
+            } else {
+                setItems([]);
+            }
+            setLoadError(null);
+        } catch (e: any) {
+            console.error('Erro ao carregar salão:', e);
+            setLoadError(e?.message || 'Não foi possível carregar as mesas. Confirme se o SQL do Salão foi executado.');
+        } finally {
+            setLoading(false);
+        }
+    }, [company.id]);
+
+    useEffect(() => {
+        load();
+        const poll = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 8000);
+        const tick = setInterval(() => forceTick(n => n + 1), 30000); // atualiza o "tempo de mesa"
+        return () => { clearInterval(poll); clearInterval(tick); };
+    }, [load]);
+
+    const itemsByTab = useMemo(() => {
+        const map: Record<string, SalonItem[]> = {};
+        items.forEach(i => { (map[i.tabId] = map[i.tabId] || []).push(i); });
+        return map;
+    }, [items]);
+
+    const tabTotal = (tabId: string) => round2((itemsByTab[tabId] || []).reduce((a, i) => a + i.price * i.quantity, 0));
+    const tabByTable = useMemo(() => {
+        const map: Record<string, SalonTab> = {};
+        tabs.forEach(t => { map[t.tableId] = t; });
+        return map;
+    }, [tabs]);
+
+    const selectedTab = tabs.find(t => t.id === selectedTabId) || null;
+    const selectedItems = selectedTab ? (itemsByTab[selectedTab.id] || []) : [];
+    const selectedSubtotal = selectedTab ? tabTotal(selectedTab.id) : 0;
+
+    // se a comanda selecionada sumiu (fechada em outro aparelho), volta ao mapa
+    useEffect(() => {
+        if (selectedTabId && !loading && !tabs.some(t => t.id === selectedTabId)) setSelectedTabId(null);
+    }, [tabs, selectedTabId, loading]);
+
+    // ------------------------------------------------------------------ mesas
+    const handleAddTables = async () => {
+        const qty = Math.min(100, Number(addCount) || 0);
+        if (qty <= 0) return;
+        setBusy(true);
+        const start = (tables.reduce((m, t) => Math.max(m, t.number), 0)) + 1;
+        const rows = Array.from({ length: qty }, (_, i) => ({ id: uid('mesa'), companyId: company.id, number: start + i, label: null }));
+        const { error } = await supabase.from('salon_tables').insert(rows);
+        setBusy(false);
+        if (error) { alert('Erro ao criar mesas: ' + error.message); return; }
+        await load();
+    };
+
+    const handleDeleteTable = async (t: SalonTable) => {
+        if (tabByTable[t.id]) { alert('Essa mesa tem uma comanda aberta. Feche ou transfira antes de excluir.'); return; }
+        if (!window.confirm(`Excluir a mesa ${t.number}?`)) return;
+        const { error } = await supabase.from('salon_tables').delete().eq('id', t.id);
+        if (error) { alert('Erro ao excluir mesa: ' + error.message); return; }
+        await load();
+    };
+
+    const handleRenameTable = async (t: SalonTable, label: string) => {
+        setTables(prev => prev.map(x => x.id === t.id ? { ...x, label } : x));
+        await supabase.from('salon_tables').update({ label: label.trim() || null }).eq('id', t.id);
+    };
+
+    // ------------------------------------------------------------------ comanda
+    const handleOpenTab = async () => {
+        if (!openingTable) return;
+        if (tabByTable[openingTable.id]) { setOpeningTable(null); return; }
+        setBusy(true);
+        const tab: SalonTab = {
+            id: uid('tab'), companyId: company.id, tableId: openingTable.id, tableNumber: openingTable.number,
+            status: 'open', customerName: openName.trim() || null, guests: openGuests ? Number(openGuests) : null,
+            openedAt: new Date().toISOString(), closedAt: null, orderId: null,
+        };
+        const { error } = await supabase.from('salon_tabs').insert([tab]);
+        setBusy(false);
+        if (error) { alert('Erro ao abrir mesa: ' + error.message); return; }
+        setOpeningTable(null); setOpenName(''); setOpenGuests('');
+        setTabs(prev => [...prev, tab]);
+        setSelectedTabId(tab.id);
+    };
+
+    const addItem = async (product: Product, options: any[], qty = 1) => {
+        if (!selectedTab) return;
+        const { optionsTotal, formattedOptions } = processGroupedOptions(options);
+        const price = round2((product.price || 0) + optionsTotal);
+
+        // itens sem complemento se agrupam na mesma linha
+        if (formattedOptions.length === 0) {
+            const existing = selectedItems.find(i => i.productId === product.id && (!i.selectedOptions || i.selectedOptions.length === 0) && !i.note);
+            if (existing) {
+                const q = existing.quantity + qty;
+                setItems(prev => prev.map(i => i.id === existing.id ? { ...i, quantity: q } : i));
+                const { error } = await supabase.from('salon_tab_items').update({ quantity: q }).eq('id', existing.id);
+                if (error) { alert('Erro ao atualizar item: ' + error.message); load(); }
+                return;
+            }
+        }
+        const row: SalonItem = {
+            id: uid('si'), tabId: selectedTab.id, companyId: company.id, productId: product.id, productName: product.name,
+            quantity: qty, price, selectedOptions: formattedOptions, note: null, createdAt: new Date().toISOString(),
+        };
+        setItems(prev => [...prev, row]);
+        const { error } = await supabase.from('salon_tab_items').insert([row]);
+        if (error) { alert('Erro ao lançar item: ' + error.message); load(); }
+    };
+
+    const changeQty = async (item: SalonItem, delta: number) => {
+        const q = item.quantity + delta;
+        if (q <= 0) return removeItem(item, true);
+        setItems(prev => prev.map(i => i.id === item.id ? { ...i, quantity: q } : i));
+        const { error } = await supabase.from('salon_tab_items').update({ quantity: q }).eq('id', item.id);
+        if (error) { alert('Erro ao atualizar item: ' + error.message); load(); }
+    };
+
+    const removeItem = async (item: SalonItem, skipConfirm = false) => {
+        if (!skipConfirm && !window.confirm(`Remover "${item.productName}" da comanda?`)) return;
+        setItems(prev => prev.filter(i => i.id !== item.id));
+        const { error } = await supabase.from('salon_tab_items').delete().eq('id', item.id);
+        if (error) { alert('Erro ao remover item: ' + error.message); load(); }
+    };
+
+    const handleProductClick = (product: Product) => {
+        if (!product.isAvailable) return;
+        pendingQtyRef.current = 1;
+        if (product.groups && product.groups.length > 0) setOptionsProduct(product);
+        else addItem(product, [], 1);
+    };
+
+    const showFeedback = (type: 'ok' | 'error', text: string) => {
+        setScanFeedback({ type, text });
+        setTimeout(() => setScanFeedback(null), type === 'ok' ? 2500 : 4000);
+    };
+
+    const handleScan = () => {
+        const raw = scanValue;
+        setScanValue('');
+        if (!raw.trim()) return;
+        const { qty, code } = parseScanInput(raw);
+        const product = findProductByScan(products, code);
+        if (!product) { beep(false); showFeedback('error', `Código não encontrado: ${code}`); return; }
+        if (!product.isAvailable) { beep(false); showFeedback('error', `${product.name} está indisponível.`); return; }
+        beep(true);
+        if (product.groups && product.groups.length > 0) { pendingQtyRef.current = qty; setOptionsProduct(product); return; }
+        addItem(product, [], qty);
+        showFeedback('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name}`);
+        scanRef.current?.focus();
+    };
+
+    const handleCancelTab = async () => {
+        if (!selectedTab) return;
+        if (selectedItems.length > 0) { alert('A comanda tem itens. Remova-os para cancelar, ou feche a conta.'); return; }
+        if (!window.confirm('Cancelar a comanda vazia desta mesa?')) return;
+        const { error } = await supabase.from('salon_tabs').update({ status: 'closed', closedAt: new Date().toISOString() }).eq('id', selectedTab.id);
+        if (error) { alert('Erro: ' + error.message); return; }
+        setSelectedTabId(null);
+        await load();
+    };
+
+    const handleTransfer = async (target: SalonTable) => {
+        if (!selectedTab) return;
+        if (tabByTable[target.id]) { alert('A mesa de destino está ocupada.'); return; }
+        const { error } = await supabase.from('salon_tabs').update({ tableId: target.id, tableNumber: target.number }).eq('id', selectedTab.id);
+        if (error) { alert('Erro ao transferir: ' + error.message); return; }
+        setTransferring(false);
+        await load();
+    };
+
+    // ------------------------------------------------------------------ fechamento
+    const [serviceOn, setServiceOn] = useState<boolean>(() => {
+        try { return localStorage.getItem('@Salon:serviceOn') !== '0'; } catch { return true; }
+    });
+    const [servicePct, setServicePct] = useState<number>(() => {
+        try { return Number(localStorage.getItem('@Salon:servicePct')) || 10; } catch { return 10; }
+    });
+    const [discount, setDiscount] = useState<number | ''>('');
+    const [payMethod, setPayMethod] = useState<'cash' | 'pix' | 'card'>('card');
+    const [receivedAmount, setReceivedAmount] = useState<number | ''>('');
+    const [splitCount, setSplitCount] = useState<number | ''>('');
+
+    const serviceFee = serviceOn ? round2(selectedSubtotal * (servicePct / 100)) : 0;
+    const discountValue = Math.min(selectedSubtotal, Number(discount) || 0);
+    const grandTotal = Math.max(0, round2(selectedSubtotal + serviceFee - discountValue));
+    const people = Number(splitCount) || selectedTab?.guests || 0;
+
+    const openCloseModal = () => {
+        setDiscount(''); setReceivedAmount(''); setSplitCount(selectedTab?.guests || ''); setPayMethod('card');
+        setClosing(true);
+    };
+
+    const handleConfirmClose = async () => {
+        if (!selectedTab || selectedItems.length === 0) return;
+        if (payMethod === 'cash' && receivedAmount !== '' && Number(receivedAmount) < grandTotal) {
+            alert('O valor recebido é menor que o total da conta.');
+            return;
+        }
+        try { localStorage.setItem('@Salon:serviceOn', serviceOn ? '1' : '0'); localStorage.setItem('@Salon:servicePct', String(servicePct)); } catch { /* ignora */ }
+
+        setBusy(true);
+        const orderId = `ord-salon-${selectedTab.id}`; // determinístico: refazer o fechamento não duplica a venda
+        const label = `Mesa ${selectedTab.tableNumber}${selectedTab.customerName ? ` - ${selectedTab.customerName}` : ''}`;
+        const order: any = {
+            id: orderId,
+            companyId: company.id,
+            companyName: company.name,
+            customerId: 'salon-local',
+            customerName: label,
+            customerPhone: 'Não informado',
+            items: selectedItems.map(i => ({
+                id: i.id,
+                productId: i.productId,
+                name: i.productName,
+                productName: i.productName,
+                quantity: i.quantity,
+                price: i.price,
+                options: i.selectedOptions,
+                selectedOptions: i.selectedOptions,
+                complements: i.selectedOptions,
+            })),
+            subtotal: selectedSubtotal,
+            deliveryFee: 0,
+            serviceFee,
+            total: grandTotal,
+            deliveryMethod: 'pickup',
+            paymentMethod: payMethod,
+            changeFor: payMethod === 'cash' && receivedAmount !== '' ? Number(receivedAmount) : undefined,
+            status: 'delivered',
+            paymentStatus: 'approved',
+            repasseStatus: 'ignored',
+            timestamp: selectedTab.openedAt,
+            readyAt: new Date().toISOString(),
+            origin: 'salon',
+            couponCode: undefined,
+            discountAmount: discountValue || undefined,
+        };
+
+        const { error } = await supabase.from('orders').upsert([order]);
+        if (error) { setBusy(false); alert('Erro ao registrar a venda: ' + error.message); return; }
+
+        const { error: tabErr } = await supabase.from('salon_tabs')
+            .update({ status: 'closed', closedAt: new Date().toISOString(), orderId })
+            .eq('id', selectedTab.id);
+        setBusy(false);
+        if (tabErr) {
+            alert('A venda foi registrada, mas não consegui liberar a mesa. Toque em "Fechar conta" de novo (não duplica a venda). Erro: ' + tabErr.message);
+            return;
+        }
+        setClosing(false);
+        setSelectedTabId(null);
+        await load();
+    };
+
+    // ------------------------------------------------------------------ UI
+    const categories = useMemo(() => ['Todos', ...Array.from(new Set(products.map(p => p.category)))], [products]);
+    const filteredProducts = useMemo(() => products.filter(p => {
+        const q = search.toLowerCase();
+        return (category === 'Todos' || p.category === category) && (!q || p.name.toLowerCase().includes(q));
+    }), [products, search, category]);
+
+    if (loading) {
+        return <div className="flex-1 flex items-center justify-center"><Loader2 className="w-8 h-8 animate-spin text-red-600" /></div>;
+    }
+
+    // ----------------------- tela da comanda (mesa selecionada)
+    if (selectedTab) {
+        return (
+            <div className="flex flex-col md:flex-row flex-1 min-h-0 bg-gray-100 overflow-hidden">
+                <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+                    <div className="bg-white p-4 border-b border-gray-200 space-y-3">
+                        <div className="flex items-center gap-3">
+                            <button onClick={() => setSelectedTabId(null)} className="p-2 bg-gray-100 hover:bg-gray-200 rounded-xl"><ArrowLeft className="w-5 h-5" /></button>
+                            <div>
+                                <h2 className="text-lg font-black text-gray-900 leading-tight">Mesa {selectedTab.tableNumber}{selectedTab.customerName ? ` • ${selectedTab.customerName}` : ''}</h2>
+                                <p className="text-xs text-gray-500 flex items-center gap-3">
+                                    <span className="flex items-center gap-1"><Clock className="w-3 h-3" /> {fmtElapsed(minutesSince(selectedTab.openedAt))}</span>
+                                    {selectedTab.guests ? <span className="flex items-center gap-1"><Users className="w-3 h-3" /> {selectedTab.guests} pessoas</span> : null}
+                                </p>
+                            </div>
+                        </div>
+                        <div className="relative">
+                            <ScanLine className="absolute left-3 top-3 w-5 h-5 text-red-500" />
+                            <input
+                                ref={scanRef}
+                                value={scanValue}
+                                onChange={e => setScanValue(e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); handleScan(); } }}
+                                placeholder="Bipar código de barras (Enter)"
+                                className="w-full bg-red-50 border-2 border-red-200 focus:border-red-500 rounded-xl pl-10 pr-4 py-2.5 text-sm font-bold outline-none"
+                            />
+                        </div>
+                        {scanFeedback && (
+                            <div className={`text-sm font-bold px-3 py-2 rounded-lg border ${scanFeedback.type === 'ok' ? 'bg-green-50 text-green-700 border-green-200' : 'bg-red-50 text-red-700 border-red-200'}`}>{scanFeedback.text}</div>
+                        )}
+                        <div className="flex flex-col sm:flex-row gap-3">
+                            <div className="relative flex-1">
+                                <Search className="absolute left-3 top-3 w-5 h-5 text-gray-400" />
+                                <input value={search} onChange={e => setSearch(e.target.value)} placeholder="Buscar produto..." className="w-full bg-gray-100 rounded-xl pl-10 pr-4 py-2.5 text-sm font-medium outline-none focus:ring-2 focus:ring-red-500" />
+                            </div>
+                            <div className="overflow-x-auto flex items-center gap-2 no-scrollbar">
+                                {categories.map(c => (
+                                    <button key={c} onClick={() => setCategory(c)} className={`whitespace-nowrap px-4 py-2 rounded-xl text-sm font-bold ${category === c ? 'bg-gray-900 text-white' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}>{c}</button>
+                                ))}
+                            </div>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-4">
+                        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 gap-3">
+                            {filteredProducts.map(p => (
+                                <button
+                                    key={p.id}
+                                    onClick={() => handleProductClick(p)}
+                                    disabled={!p.isAvailable}
+                                    className={`text-left bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden hover:shadow-md hover:border-red-200 active:scale-95 transition-all ${!p.isAvailable ? 'opacity-40 grayscale cursor-not-allowed' : ''}`}
+                                >
+                                    <div className="h-24 bg-gray-100"><img src={p.image} alt={p.name} className="w-full h-full object-cover" /></div>
+                                    <div className="p-3">
+                                        <h3 className="font-bold text-gray-800 text-xs sm:text-sm line-clamp-2 leading-tight">{p.name}</h3>
+                                        <div className="mt-2 flex justify-between items-center">
+                                            <span className="font-black text-gray-900 text-sm">{money(p.price)}</span>
+                                            <span className="w-6 h-6 rounded-full bg-red-50 text-red-600 flex items-center justify-center"><Plus className="w-4 h-4" /></span>
+                                        </div>
+                                    </div>
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+
+                {/* Consumo da mesa */}
+                <div className="w-full md:w-96 bg-white border-l border-gray-200 shadow-xl flex flex-col max-h-[55vh] md:max-h-none">
+                    <div className="p-4 border-b border-gray-100 flex items-center justify-between shrink-0">
+                        <h3 className="font-bold text-gray-900 flex items-center gap-2"><Receipt className="w-5 h-5 text-red-600" /> Consumo</h3>
+                        <div className="flex gap-2">
+                            <button onClick={() => setTransferring(true)} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" title="Transferir de mesa"><ArrowRightLeft className="w-4 h-4" /></button>
+                            <button onClick={load} className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-600" title="Atualizar"><RefreshCw className="w-4 h-4" /></button>
+                        </div>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50">
+                        {selectedItems.length === 0 ? (
+                            <p className="text-center text-gray-400 mt-8 text-sm">Nenhum item lançado.</p>
+                        ) : selectedItems.map(i => (
+                            <div key={i.id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm">
+                                <div className="flex justify-between items-start gap-2">
+                                    <span className="font-bold text-gray-800 text-sm leading-tight">{i.productName}</span>
+                                    <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
+                                </div>
+                                {i.selectedOptions?.length > 0 && (
+                                    <p className="text-[10px] text-gray-500 mt-1 leading-tight">{i.selectedOptions.map((o: any) => `+ ${o.name || o.optionName}`).join(', ')}</p>
+                                )}
+                                <div className="flex justify-between items-center mt-2">
+                                    <span className="font-bold text-red-600 text-sm">{money(i.price * i.quantity)}</span>
+                                    <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg p-1">
+                                        <button onClick={() => changeQty(i, -1)} className="p-1 hover:bg-white rounded"><Minus className="w-3 h-3" /></button>
+                                        <span className="text-xs font-bold w-5 text-center">{i.quantity}</span>
+                                        <button onClick={() => changeQty(i, 1)} className="p-1 hover:bg-white rounded"><Plus className="w-3 h-3" /></button>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="p-4 border-t border-gray-200 bg-white shrink-0 space-y-3">
+                        <div className="flex justify-between items-center">
+                            <span className="text-sm font-bold text-gray-500 uppercase">Subtotal</span>
+                            <span className="text-2xl font-black text-gray-900">{money(selectedSubtotal)}</span>
+                        </div>
+                        <div className="flex gap-2">
+                            {selectedItems.length === 0 && (
+                                <button onClick={handleCancelTab} className="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold text-sm hover:bg-gray-200">Cancelar</button>
+                            )}
+                            <button
+                                onClick={openCloseModal}
+                                disabled={selectedItems.length === 0}
+                                className={`flex-1 py-3 rounded-xl font-black text-lg ${selectedItems.length === 0 ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200'}`}
+                            >
+                                Fechar conta
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                {optionsProduct && (
+                    <ProductOptionsModal
+                        product={optionsProduct}
+                        onClose={() => setOptionsProduct(null)}
+                        onConfirm={opts => { const q = pendingQtyRef.current; pendingQtyRef.current = 1; addItem(optionsProduct, opts, q); setOptionsProduct(null); }}
+                    />
+                )}
+
+                {transferring && (
+                    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
+                        <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl">
+                            <div className="flex justify-between items-center mb-4">
+                                <h3 className="font-bold text-lg">Transferir para qual mesa?</h3>
+                                <button onClick={() => setTransferring(false)} className="p-2 bg-gray-100 rounded-full"><X className="w-4 h-4" /></button>
+                            </div>
+                            <div className="grid grid-cols-4 gap-2 max-h-64 overflow-y-auto">
+                                {tables.filter(t => !tabByTable[t.id]).map(t => (
+                                    <button key={t.id} onClick={() => handleTransfer(t)} className="py-3 rounded-xl bg-green-50 border border-green-200 text-green-800 font-black hover:bg-green-100">{t.number}</button>
+                                ))}
+                            </div>
+                            {tables.filter(t => !tabByTable[t.id]).length === 0 && <p className="text-sm text-gray-500">Não há mesas livres.</p>}
+                        </div>
+                    </div>
+                )}
+
+                {closing && (
+                    <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
+                        <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl max-h-[92vh] overflow-y-auto">
+                            <div className="p-5 border-b border-gray-100 flex justify-between items-center">
+                                <h3 className="font-black text-xl">Fechar conta • Mesa {selectedTab.tableNumber}</h3>
+                                <button onClick={() => setClosing(false)} className="p-2 bg-gray-100 rounded-full"><X className="w-4 h-4" /></button>
+                            </div>
+                            <div className="p-5 space-y-4">
+                                <div className="flex justify-between text-sm"><span className="text-gray-600">Consumo</span><span className="font-bold">{money(selectedSubtotal)}</span></div>
+
+                                <div className="flex items-center justify-between gap-3 bg-gray-50 border border-gray-200 rounded-xl p-3">
+                                    <label className="flex items-center gap-2 text-sm font-bold text-gray-700 cursor-pointer">
+                                        <input type="checkbox" checked={serviceOn} onChange={e => setServiceOn(e.target.checked)} className="w-4 h-4 text-red-600 rounded" />
+                                        Taxa de serviço
+                                    </label>
+                                    <div className="flex items-center gap-1">
+                                        <input type="number" min={0} max={30} value={servicePct} onChange={e => setServicePct(Math.max(0, Number(e.target.value) || 0))} disabled={!serviceOn} className="w-16 border border-gray-200 rounded-lg px-2 py-1 text-sm font-bold text-right disabled:opacity-40" />
+                                        <span className="text-sm text-gray-500">%</span>
+                                        <span className="ml-2 font-bold text-sm">{money(serviceFee)}</span>
+                                    </div>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-3">
+                                    <label className="text-sm font-bold text-gray-700">Desconto (R$)</label>
+                                    <input type="number" min={0} step="0.01" value={discount} onChange={e => setDiscount(e.target.value === '' ? '' : Math.max(0, Number(e.target.value)))} placeholder="0.00" className="w-28 border border-gray-200 rounded-lg px-3 py-2 text-sm font-bold text-right" />
+                                </div>
+
+                                <div className="flex justify-between items-center border-t border-gray-100 pt-3">
+                                    <span className="font-bold text-gray-500 uppercase text-sm">Total</span>
+                                    <span className="text-3xl font-black text-gray-900">{money(grandTotal)}</span>
+                                </div>
+
+                                <div className="flex items-center justify-between gap-3 text-sm">
+                                    <label className="font-bold text-gray-700 flex items-center gap-1"><Users className="w-4 h-4" /> Dividir por</label>
+                                    <div className="flex items-center gap-2">
+                                        <input type="number" min={1} value={splitCount} onChange={e => setSplitCount(e.target.value === '' ? '' : Math.max(1, Number(e.target.value)))} placeholder="pessoas" className="w-24 border border-gray-200 rounded-lg px-3 py-2 text-sm font-bold text-right" />
+                                        {people > 1 && <span className="font-black text-gray-800">{money(grandTotal / people)} cada</span>}
+                                    </div>
+                                </div>
+
+                                <div>
+                                    <p className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2">Forma de pagamento</p>
+                                    <div className="grid grid-cols-3 gap-2">
+                                        <button onClick={() => setPayMethod('cash')} className={`py-3 flex flex-col items-center gap-1 border-2 rounded-xl text-xs font-bold ${payMethod === 'cash' ? 'bg-green-50 border-green-500 text-green-700' : 'border-gray-200 text-gray-500'}`}><Banknote className="w-5 h-5" />Dinheiro</button>
+                                        <button onClick={() => setPayMethod('pix')} className={`py-3 flex flex-col items-center gap-1 border-2 rounded-xl text-xs font-bold ${payMethod === 'pix' ? 'bg-teal-50 border-teal-500 text-teal-700' : 'border-gray-200 text-gray-500'}`}><QrCode className="w-5 h-5" />PIX</button>
+                                        <button onClick={() => setPayMethod('card')} className={`py-3 flex flex-col items-center gap-1 border-2 rounded-xl text-xs font-bold ${payMethod === 'card' ? 'bg-blue-50 border-blue-500 text-blue-700' : 'border-gray-200 text-gray-500'}`}><CreditCard className="w-5 h-5" />Cartão</button>
+                                    </div>
+                                    {payMethod === 'cash' && (
+                                        <div className="mt-3">
+                                            <input type="number" min={0} step="0.01" value={receivedAmount} onChange={e => setReceivedAmount(e.target.value === '' ? '' : Number(e.target.value))} placeholder="Valor recebido (opcional)" className="w-full border border-green-200 rounded-lg px-3 py-2 text-sm outline-none focus:border-green-500" />
+                                            {receivedAmount !== '' && (
+                                                <p className={`mt-1 text-sm font-black ${Number(receivedAmount) >= grandTotal ? 'text-green-700' : 'text-red-600'}`}>
+                                                    {Number(receivedAmount) >= grandTotal ? `Troco: ${money(Number(receivedAmount) - grandTotal)}` : 'Valor menor que o total'}
+                                                </p>
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                            <div className="p-5 border-t border-gray-100">
+                                <button onClick={handleConfirmClose} disabled={busy} className={`w-full py-4 rounded-xl font-black text-lg flex items-center justify-center gap-2 ${busy ? 'bg-gray-300 text-gray-500' : 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200'}`}>
+                                    {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle className="w-5 h-5" />} Confirmar pagamento
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                )}
+            </div>
+        );
+    }
+
+    // ----------------------- mapa de mesas
+    const occupiedCount = tabs.length;
+    const openTotal = tabs.reduce((a, t) => a + tabTotal(t.id), 0);
+
+    return (
+        <div className="flex-1 min-h-0 overflow-y-auto bg-gray-100 p-4 sm:p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+                <div>
+                    <h2 className="text-2xl font-black text-gray-900">Salão</h2>
+                    <p className="text-sm text-gray-500">{occupiedCount} de {tables.length} mesas ocupadas • {money(openTotal)} em consumo aberto</p>
+                </div>
+                <div className="flex gap-2">
+                    <button onClick={load} className="p-3 rounded-xl bg-white border border-gray-200 text-gray-600 hover:bg-gray-50" title="Atualizar"><RefreshCw className="w-4 h-4" /></button>
+                    <button onClick={() => setConfigOpen(true)} className="px-4 py-3 rounded-xl bg-white border border-gray-200 text-gray-700 font-bold text-sm flex items-center gap-2 hover:bg-gray-50"><Settings2 className="w-4 h-4" /> Mesas</button>
+                </div>
+            </div>
+
+            {loadError && (
+                <div className="mb-4 bg-red-50 border border-red-200 text-red-700 text-sm font-medium rounded-xl p-4">{loadError}</div>
+            )}
+
+            {tables.length === 0 && !loadError ? (
+                <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-10 text-center">
+                    <p className="font-bold text-gray-700 mb-1">Nenhuma mesa cadastrada</p>
+                    <p className="text-sm text-gray-500 mb-4">Crie as mesas do seu salão para começar a abrir comandas.</p>
+                    <button onClick={() => setConfigOpen(true)} className="px-5 py-3 rounded-xl bg-gray-900 text-white font-bold text-sm">Cadastrar mesas</button>
+                </div>
+            ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-3">
+                    {tables.map(t => {
+                        const tab = tabByTable[t.id];
+                        const occupied = !!tab;
+                        return (
+                            <button
+                                key={t.id}
+                                onClick={() => occupied ? setSelectedTabId(tab.id) : (setOpeningTable(t), setOpenName(''), setOpenGuests(''))}
+                                className={`rounded-2xl p-4 text-left border-2 transition-all active:scale-95 hover:shadow-md ${occupied ? 'bg-red-50 border-red-300' : 'bg-white border-green-200 hover:border-green-400'}`}
+                            >
+                                <div className="flex justify-between items-start">
+                                    <span className="text-3xl font-black text-gray-900 leading-none">{t.number}</span>
+                                    <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${occupied ? 'bg-red-600 text-white' : 'bg-green-100 text-green-700'}`}>{occupied ? 'Ocupada' : 'Livre'}</span>
+                                </div>
+                                {t.label && <p className="text-xs text-gray-500 mt-1 truncate">{t.label}</p>}
+                                {occupied ? (
+                                    <div className="mt-3 space-y-0.5">
+                                        {tab.customerName && <p className="text-xs font-bold text-gray-700 truncate">{tab.customerName}</p>}
+                                        <p className="text-lg font-black text-red-700">{money(tabTotal(tab.id))}</p>
+                                        <p className="text-[11px] text-gray-500 flex items-center gap-1"><Clock className="w-3 h-3" /> {fmtElapsed(minutesSince(tab.openedAt))}{tab.guests ? ` • ${tab.guests}p` : ''}</p>
+                                    </div>
+                                ) : (
+                                    <p className="mt-3 text-xs text-gray-400">Toque para abrir</p>
+                                )}
+                            </button>
+                        );
+                    })}
+                </div>
+            )}
+
+            {openingTable && (
+                <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
+                    <div className="bg-white rounded-2xl p-6 w-full max-w-sm shadow-2xl">
+                        <div className="flex justify-between items-center mb-4">
+                            <h3 className="font-black text-xl">Abrir mesa {openingTable.number}</h3>
+                            <button onClick={() => setOpeningTable(null)} className="p-2 bg-gray-100 rounded-full"><X className="w-4 h-4" /></button>
+                        </div>
+                        <div className="space-y-3">
+                            <input value={openName} onChange={e => setOpenName(e.target.value)} placeholder="Nome do cliente (opcional)" className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-red-400" />
+                            <input type="number" min={1} value={openGuests} onChange={e => setOpenGuests(e.target.value === '' ? '' : Math.max(1, Number(e.target.value)))} placeholder="Nº de pessoas (opcional)" className="w-full border border-gray-200 rounded-xl px-4 py-3 text-sm outline-none focus:border-red-400" />
+                        </div>
+                        <button onClick={handleOpenTab} disabled={busy} className="mt-5 w-full py-3.5 rounded-xl bg-red-600 text-white font-black hover:bg-red-700 disabled:opacity-50 flex items-center justify-center gap-2">
+                            {busy && <Loader2 className="w-4 h-4 animate-spin" />} Abrir comanda
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {configOpen && (
+                <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/60 p-4">
+                    <div className="bg-white rounded-2xl w-full max-w-md shadow-2xl max-h-[90vh] flex flex-col">
+                        <div className="p-5 border-b border-gray-100 flex justify-between items-center shrink-0">
+                            <h3 className="font-black text-xl">Configurar mesas</h3>
+                            <button onClick={() => setConfigOpen(false)} className="p-2 bg-gray-100 rounded-full"><X className="w-4 h-4" /></button>
+                        </div>
+                        <div className="p-5 border-b border-gray-100 shrink-0">
+                            <label className="text-xs font-bold text-gray-500 uppercase">Adicionar mesas</label>
+                            <div className="flex gap-2 mt-2">
+                                <input type="number" min={1} max={100} value={addCount} onChange={e => setAddCount(e.target.value === '' ? '' : Number(e.target.value))} className="w-24 border border-gray-200 rounded-xl px-3 py-2.5 text-sm font-bold" />
+                                <button onClick={handleAddTables} disabled={busy} className="flex-1 py-2.5 rounded-xl bg-gray-900 text-white font-bold text-sm disabled:opacity-50">Criar (numeração automática)</button>
+                            </div>
+                        </div>
+                        <div className="p-5 overflow-y-auto space-y-2">
+                            {tables.length === 0 && <p className="text-sm text-gray-400 text-center">Nenhuma mesa ainda.</p>}
+                            {tables.map(t => (
+                                <div key={t.id} className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-xl p-2">
+                                    <span className="w-10 h-10 rounded-lg bg-white border border-gray-200 flex items-center justify-center font-black">{t.number}</span>
+                                    <input
+                                        defaultValue={t.label || ''}
+                                        onBlur={e => { if ((e.target.value || '') !== (t.label || '')) handleRenameTable(t, e.target.value); }}
+                                        placeholder="Apelido (ex: Varanda)"
+                                        className="flex-1 bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none"
+                                    />
+                                    <button onClick={() => handleDeleteTable(t)} className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+export default SalonView;
