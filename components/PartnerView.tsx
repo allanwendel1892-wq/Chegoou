@@ -162,6 +162,16 @@ const PROTECTED_VIEWS = [
     ViewState.HISTORY,
     ViewState.INVENTORY,
 ];
+// --- TROCO (pedidos em dinheiro) ---
+const round2 = (n: number) => Math.round(n * 100) / 100;
+const getChangeInfo = (o: Order) => {
+  const paid = Number((o as any).changeFor) || 0;
+  if (!paid) return { kind: 'none' as const, paid: 0, change: 0, missing: 0 };
+  const diff = round2(paid - o.total);
+  if (diff < 0) return { kind: 'short' as const, paid, change: 0, missing: -diff };
+  return { kind: 'ok' as const, paid, change: diff, missing: 0 };
+};
+
 interface OrderCardProps {
   order: Order;
   status: Order['status'];
@@ -191,7 +201,8 @@ const areOrderCardPropsEqual = (prev: OrderCardProps, next: OrderCardProps) => {
           prev.order.timestamp !== next.order.timestamp ||
           prev.order.items !== next.order.items ||
           (prev.order.pay !== next.order.pay) ||
-          (prev.order.observacoes !== next.order.observacoes)
+          (prev.order.observacoes !== next.order.observacoes) ||
+          ((prev.order as any).customerNotes !== (next.order as any).customerNotes)
       ) {
           return false;
       }
@@ -232,6 +243,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
   const dMethod = order.deliveryMethod?.toLowerCase() || '';
   const hasNote = !!order.observacoes;
   const isPaid = !!order.pay;
+  const changeInfo = getChangeInfo(order);
 
   // Motor de cálculo (produto correspondente, agrupamento de opções, regra de
   // divisão de fração de pizza) movido para fora do JSX. Só recalcula quando
@@ -381,9 +393,26 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
 
           <div className="mb-2">
               {pMethod.includes('cash') || pMethod.includes('dinheiro') ? (
-                  <div className="bg-green-100 text-green-800 text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1 border border-green-200 w-fit">
-                      <DollarSign className="w-3 h-3 shrink-0"/>
-                      <span className="truncate">Dinheiro {order.changeFor ? `(Troco p/ R$ ${order.changeFor.toFixed(2)})` : ''}</span>
+                  <div className="flex flex-col gap-1 w-fit max-w-full">
+                      <div className="bg-green-100 text-green-800 text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1 border border-green-200 w-fit">
+                          <DollarSign className="w-3 h-3 shrink-0"/>
+                          <span className="truncate">Dinheiro {changeInfo.kind !== 'none' ? `(paga com R$ ${changeInfo.paid.toFixed(2)})` : ''}</span>
+                      </div>
+                      {changeInfo.kind === 'ok' && (
+                          <div className={`text-xs font-black px-2 py-1 rounded border w-fit ${changeInfo.change > 0 ? 'bg-yellow-100 text-yellow-900 border-yellow-300' : 'bg-green-50 text-green-800 border-green-200'}`}>
+                              {changeInfo.change > 0 ? `TROCO: R$ ${changeInfo.change.toFixed(2)}` : 'Valor exato, sem troco'}
+                          </div>
+                      )}
+                      {changeInfo.kind === 'short' && (
+                          <div className="text-[11px] font-black px-2 py-1 rounded border w-fit bg-red-50 text-red-700 border-red-200">
+                              Atenção: faltam R$ {changeInfo.missing.toFixed(2)}
+                          </div>
+                      )}
+                      {changeInfo.kind === 'none' && (
+                          <div className="text-[10px] font-bold px-2 py-0.5 rounded border w-fit bg-gray-50 text-gray-500 border-gray-200">
+                              Sem troco
+                          </div>
+                      )}
                   </div>
               ) : pMethod.includes('pix') ? (
                   <div className="bg-teal-100 text-teal-800 text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1 border border-teal-200 w-fit">
@@ -616,6 +645,18 @@ interface EditOrderModalProps {
 // Modal com estado 100% local: digitar aqui não re-renderiza o PartnerView nem o Kanban.
 const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClose, onSave, onCancelOrder }) => {
   const [localOrder, setLocalOrder] = useState<Order>(order);
+  const [labelState, setLabelState] = useState<'idle' | 'sending' | 'queued' | 'error'>('idle');
+
+  // Pede ao agente de impressão (.exe) para imprimir a etiqueta de novo: basta zerar a trava no banco.
+  const handleRequeueLabel = async () => {
+      setLabelState('sending');
+      const { error } = await supabase
+          .from('orders')
+          .update({ etiqueta_impressa: false, etiqueta_impressa_em: null })
+          .eq('id', localOrder.id);
+      setLabelState(error ? 'error' : 'queued');
+      if (error) console.error('Erro ao reenfileirar etiqueta:', error);
+  };
 
   const paymentMethod = localOrder.paymentMethod?.toLowerCase() || '';
   const origin = localOrder.origin?.toLowerCase() || '';
@@ -686,9 +727,24 @@ const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClos
                            </span>
                        </div>
                        {paymentMethod.includes('cash') ? (
-                           <p className="text-sm text-yellow-900 font-bold">
-                               Levar troco para: <span className="text-lg">R$ {localOrder.changeFor ? localOrder.changeFor.toFixed(2) : localOrder.total.toFixed(2)}</span>
-                           </p>
+                           (() => {
+                               const ci = getChangeInfo(localOrder);
+                               return (
+                                   <div className="space-y-1">
+                                       <p className="text-sm text-yellow-900 font-bold">
+                                           Cliente paga com: <span className="text-lg">{ci.kind === 'none' ? 'valor exato / sem troco' : `R$ ${ci.paid.toFixed(2)}`}</span>
+                                       </p>
+                                       {ci.kind === 'ok' && ci.change > 0 && (
+                                           <p className="text-base text-yellow-900 font-black bg-yellow-100 border border-yellow-300 rounded-lg px-3 py-2 w-fit">
+                                               Levar de troco: R$ {ci.change.toFixed(2)}
+                                           </p>
+                                       )}
+                                       {ci.kind === 'short' && (
+                                           <p className="text-sm text-red-700 font-bold">Valor informado menor que o total (faltam R$ {ci.missing.toFixed(2)}).</p>
+                                       )}
+                                   </div>
+                               );
+                           })()
                        ) : (
                            <p className="text-sm text-green-700 font-medium">
                               {paymentMethod.includes('whatsapp') ? 'Combinado via Chat' : (origin === 'whatsapp' ? 'Combinado via WhatsApp' : 'Pago via App/Pix/Cartão')}
@@ -839,6 +895,24 @@ const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClos
                           rows={3}
                           className="w-full border rounded-lg px-3 py-2 bg-amber-50/50 border-amber-200 focus:border-amber-400 outline-none text-sm resize-none"
                        />
+                   </div>
+
+                   <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
+                       <div className="text-xs">
+                           <p className="font-bold text-gray-700 uppercase flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" /> Etiqueta (agente de impressão)</p>
+                           <p className="text-gray-500 mt-0.5">
+                               {labelState === 'queued' ? 'Enviado! O agente imprime em instantes.' :
+                                labelState === 'error' ? 'Não foi possível enviar. Confira a coluna etiqueta_impressa no banco.' :
+                                (localOrder as any).etiqueta_impressa ? 'Já impressa pelo agente.' : 'Ainda não impressa pelo agente.'}
+                           </p>
+                       </div>
+                       <button
+                           onClick={handleRequeueLabel}
+                           disabled={labelState === 'sending'}
+                           className="shrink-0 px-3 py-2 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold disabled:opacity-50"
+                       >
+                           {labelState === 'sending' ? 'Enviando...' : 'Reimprimir etiqueta'}
+                       </button>
                    </div>
 
                    <div className="space-y-2">
@@ -993,14 +1067,16 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   // `orders.filter(...)` inline em cada KanbanColumn (o que gerava uma nova referência de
   // array a cada render do PartnerView e quebrava a memoização das colunas).
   const groupedOrders = useMemo(() => {
+      // Pedidos do SALÃO (origin 'salon') não aparecem no Kanban de delivery
+      const list = orders.filter(o => o.origin?.toLowerCase() !== 'salon');
       return {
-          waiting_payment: orders.filter(o => o.status === 'waiting_payment'),
-          pending: orders.filter(o => o.status === 'pending'),
-          preparing: orders.filter(o => o.status === 'preparing'),
-          ready: orders.filter(o => o.status === 'ready' || o.status === 'waiting_courier'),
-          delivering: orders.filter(o => o.status === 'delivering'),
-          delivered: orders.filter(o => o.status === 'delivered'),
-          cancelled: orders.filter(o => o.status === 'cancelled')
+          waiting_payment: list.filter(o => o.status === 'waiting_payment'),
+          pending: list.filter(o => o.status === 'pending'),
+          preparing: list.filter(o => o.status === 'preparing'),
+          ready: list.filter(o => o.status === 'ready' || o.status === 'waiting_courier'),
+          delivering: list.filter(o => o.status === 'delivering'),
+          delivered: list.filter(o => o.status === 'delivered'),
+          cancelled: list.filter(o => o.status === 'cancelled')
       };
   }, [orders]);
   // Handlers estáveis (useCallback com deps vazias, pois usam apenas setters de estado)
@@ -1360,8 +1436,9 @@ const PartnerView: React.FC<PartnerViewProps> = ({
           ${order.deliveryAddress?.zipCode ? `<p>CEP: ${order.deliveryAddress.zipCode}</p>` : ''}
         `;
         
+      const printChange = getChangeInfo(order);
       const paymentInfo = order.paymentMethod === 'cash' 
-        ? `DINHEIRO ${order.changeFor ? `(Troco p/ R$ ${order.changeFor.toFixed(2)})` : ''}`
+        ? `DINHEIRO ${printChange.kind !== 'none' ? `(paga com R$ ${printChange.paid.toFixed(2)})` : ''}${printChange.kind === 'ok' && printChange.change > 0 ? `<br/>TROCO: R$ ${printChange.change.toFixed(2)}` : ''}`
         : order.paymentMethod.toUpperCase();
         
       // AQUI CRIAMOS O BLOCO CONDICIONAL DAS OBSERVAÇÕES
@@ -1499,6 +1576,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
             o.paymentMethod !== 'cash' && 
             o.origin !== 'whatsapp' && 
             o.origin !== 'pos' && 
+            o.origin !== 'salon' && 
             (o.repasseStatus === 'pending' || !o.repasseStatus)
         );
 
@@ -1643,8 +1721,9 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       const validOrders = orders.filter(o => {
           const isWhatsapp = o.origin?.toLowerCase() === 'whatsapp';
           const isPos = o.origin?.toLowerCase() === 'pos'; 
+          const isSalon = o.origin?.toLowerCase() === 'salon';
           const isIgnored = o.repasseStatus === 'ignored' || o.repasseStatus === 'none'; 
-          return !isWhatsapp && !isPos && !isIgnored; 
+          return !isWhatsapp && !isPos && !isSalon && !isIgnored; 
       });
 
       const blocked = validOrders
@@ -2091,6 +2170,12 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       if (!newProduct.name || !newProduct.category) { alert("Preencha nome e categoria.");
       return; }
 
+      const barcodeToSave = String((newProduct as any).barcode || '').trim();
+      if (barcodeToSave) {
+          const dup = products.find(p => String((p as any).barcode || '').trim() === barcodeToSave && p.id !== editingProductId);
+          if (dup) { alert(`Este código de barras já está em uso pelo produto "${dup.name}".`); return; }
+      }
+
       setSavingProduct(true);
       try {
           // Se veio um arquivo novo (ou já melhorado pela IA), productImagePreview é uma
@@ -2111,8 +2196,9 @@ const PartnerView: React.FC<PartnerViewProps> = ({
     image: imageUrl,
     isAvailable: newProduct.isAvailable !== undefined ? newProduct.isAvailable : true,
     pricingMode: newProduct.pricingMode || 'default',
-    groups: newProduct.groups || []
-};
+    groups: newProduct.groups || [],
+    ...((newProduct as any).barcode !== undefined ? { barcode: barcodeToSave || null } : {})
+} as Product;
           if (editingProductId) {
               onUpdateProduct(productData);
               alert("Produto updated!");
@@ -3037,6 +3123,16 @@ delete updated.mapLink;
                                          placeholder="Ingredientes e detalhes..." 
                                     />
                                  </div>
+
+                                <div className="col-span-2">
+                                    <label className="text-xs font-bold text-gray-500 uppercase ml-1">Código de barras (opcional)</label>
+                                    <input
+                                        value={(newProduct as any).barcode || ''}
+                                        onChange={e => setNewProduct({...newProduct, barcode: e.target.value.trim()} as any)}
+                                        className="w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-2.5 mt-1 focus:ring-2 focus:ring-red-500 outline-none font-mono"
+                                        placeholder="Bipe ou digite o código (ex: 7891234567890)"
+                                    />
+                                </div>
 
                                 <div className="col-span-2 mt-2">
     <label className="flex items-center gap-2 cursor-pointer bg-gray-50 px-3 py-3 rounded-lg border border-gray-200 hover:border-red-300 transition-colors">
