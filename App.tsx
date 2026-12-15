@@ -97,7 +97,9 @@ const prepareProductPayload = (product: Product) => {
         isAvailable: product.isAvailable,
         pricingMode: product.pricingMode || 'default',
         groups: product.groups ? JSON.parse(JSON.stringify(product.groups)) : [],
-        stock: product.stock !== undefined ? product.stock : null
+        stock: product.stock !== undefined ? product.stock : null,
+        // Código de barras: só é enviado quando o campo existe no produto (evita erro se a coluna ainda não foi criada)
+        ...((product as any).barcode !== undefined ? { barcode: (product as any).barcode || null } : {})
     };
 };
 
@@ -582,7 +584,7 @@ const App: React.FC = () => {
     const existing = prevOrders.find(o => o.id === incomingOrder.id);
     if (payload.eventType === 'INSERT' || !existing) {
         // CORREÇÃO: Só emite alerta sonoro se for de fato um INSERT (pedido inédito)
-        if (currentUser.role === 'partner' && payload.eventType === 'INSERT') {
+        if (currentUser.role === 'partner' && payload.eventType === 'INSERT' && (incomingOrder as any).origin !== 'salon') {
             new Audio(somPedido).play().catch(() => {});
             showInAppNotification("Novo Pedido!", `Você recebeu um pedido de ${incomingOrder.customerName}`, "🔔");
         }
@@ -1403,7 +1405,7 @@ const App: React.FC = () => {
       changeFor?: number, 
       couponCode?: string, 
       discountAmount?: number,
-      guestData?: { name: string, phone: string, address: any }
+      guestData?: { name: string, phone: string, address: any, notes?: string }
   ): Promise<string | null> => {
     
     // 1. CORREÇÃO DO NOME E TELEFONE:
@@ -1470,7 +1472,7 @@ const App: React.FC = () => {
         ? (paymentMethod === 'pix' ? 'waiting_payment' : 'pending')
         : ((paymentMethod === 'cash' || paymentMethod === 'pix') ? 'pending' : 'waiting_payment');
 
-    const newOrder: Order = {
+    const newOrder: Order & { customerNotes?: string | null } = {
         id: `ord-${Date.now()}`,
         companyId,
         companyName: company.name,
@@ -1501,7 +1503,9 @@ const App: React.FC = () => {
         repasseValue: repasseValue,
         repasseStatus: isGuestCheckout ? 'ignored' : 'pending',
         couponCode: couponCode,
-        discountAmount: discountAmount
+        discountAmount: discountAmount,
+        // Observação digitada pelo cliente no cardápio digital (coluna orders."customerNotes")
+        customerNotes: guestData?.notes?.trim() || null
     };
 
     const { error } = await supabase.from('orders').insert([newOrder]);
@@ -1752,7 +1756,9 @@ const App: React.FC = () => {
    */
   const handleUpdateFullOrder = async (updatedOrder: Order) => {
     setOrders(prev => prev.map(o => o.id === updatedOrder.id ? updatedOrder : o));
-    const { error } = await supabase.from('orders').update(updatedOrder).eq('id', updatedOrder.id);
+    // etiqueta_impressa* pertencem ao agente de impressão: nunca regravar com o valor (possivelmente velho) do estado local
+    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, ...orderToSave } = updatedOrder as any;
+    const { error } = await supabase.from('orders').update(orderToSave).eq('id', updatedOrder.id);
     if (error) {
         console.error("Falha ao salvar pedido:", error);
         alert("Não foi possível salvar o pedido. Verifique a conexão e tente novamente.");
