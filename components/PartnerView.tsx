@@ -173,6 +173,14 @@ const getChangeInfo = (o: Order) => {
   return { kind: 'ok' as const, paid, change: diff, missing: 0 };
 };
 
+// Luzinha no canto do botão: verde = o agente já imprimiu; cinza = ainda não imprimiu
+const PrintDot: React.FC<{ printed: boolean }> = ({ printed }) => (
+  <span
+    className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-white ${printed ? 'bg-green-500 shadow-[0_0_5px_rgba(34,197,94,0.9)]' : 'bg-gray-300'}`}
+    aria-hidden="true"
+  />
+);
+
 interface OrderCardProps {
   order: Order;
   status: Order['status'];
@@ -203,7 +211,9 @@ const areOrderCardPropsEqual = (prev: OrderCardProps, next: OrderCardProps) => {
           prev.order.items !== next.order.items ||
           (prev.order.pay !== next.order.pay) ||
           (prev.order.observacoes !== next.order.observacoes) ||
-          ((prev.order as any).customerNotes !== (next.order as any).customerNotes)
+          ((prev.order as any).customerNotes !== (next.order as any).customerNotes) ||
+          ((prev.order as any).etiqueta_impressa !== (next.order as any).etiqueta_impressa) ||
+          ((prev.order as any).comanda_impressa !== (next.order as any).comanda_impressa)
       ) {
           return false;
       }
@@ -480,18 +490,20 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                   <div className="flex items-center gap-1">
                       <button
                           onClick={(e) => { e.stopPropagation(); onPrintOrder(order); }}
-                          className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
-                          title="Imprimir Pedido"
+                          className="relative p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
+                          title={(order as any).comanda_impressa ? 'Imprimir Pedido (comanda já impressa pelo agente)' : 'Imprimir Pedido (comanda ainda não impressa pelo agente)'}
                       >
                           <Printer className="w-4 h-4" />
+                          <PrintDot printed={!!(order as any).comanda_impressa} />
                       </button>
 
                       <button
     onClick={(e) => { e.stopPropagation(); onPrintOrder(order, 'label'); }}
-    className="p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
-    title="Imprimir Etiqueta de Identificação"
+    className="relative p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
+    title={(order as any).etiqueta_impressa ? 'Imprimir Etiqueta (já impressa pelo agente)' : 'Imprimir Etiqueta (ainda não impressa pelo agente)'}
 >
     <Tag className="w-4 h-4" />
+    <PrintDot printed={!!(order as any).etiqueta_impressa} />
 </button>
                       
                       {onToggleDeliveryMethod && (
@@ -647,16 +659,38 @@ interface EditOrderModalProps {
 const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClose, onSave, onCancelOrder }) => {
   const [localOrder, setLocalOrder] = useState<Order>(order);
   const [labelState, setLabelState] = useState<'idle' | 'sending' | 'queued' | 'error'>('idle');
+  const [labelErr, setLabelErr] = useState('');
 
   // Pede ao agente de impressão (.exe) para imprimir a etiqueta de novo: basta zerar a trava no banco.
-  const handleRequeueLabel = async () => {
-      setLabelState('sending');
+  // etiqueta_impressa=false COM etiqueta_impressa_em preenchido = "reimpressão pedida": o agente imprime em qualquer coluna.
+  const [comandaState, setComandaState] = useState<'idle' | 'sending' | 'queued' | 'error'>('idle');
+  const [comandaErr, setComandaErr] = useState('');
+  const handleRequeueComanda = async () => {
+      setComandaState('sending');
+      setComandaErr('');
       const { error } = await supabase
           .from('orders')
-          .update({ etiqueta_impressa: false, etiqueta_impressa_em: null })
+          .update({ comanda_impressa: false, comanda_impressa_em: new Date().toISOString() })
+          .eq('id', localOrder.id);
+      setComandaState(error ? 'error' : 'queued');
+      if (error) {
+          setComandaErr(error.message || 'erro desconhecido');
+          console.error('Erro ao reenfileirar comanda:', error);
+      }
+  };
+
+  const handleRequeueLabel = async () => {
+      setLabelState('sending');
+      setLabelErr('');
+      const { error } = await supabase
+          .from('orders')
+          .update({ etiqueta_impressa: false, etiqueta_impressa_em: new Date().toISOString() })
           .eq('id', localOrder.id);
       setLabelState(error ? 'error' : 'queued');
-      if (error) console.error('Erro ao reenfileirar etiqueta:', error);
+      if (error) {
+          setLabelErr(error.message || 'erro desconhecido');
+          console.error('Erro ao reenfileirar etiqueta:', error);
+      }
   };
 
   const paymentMethod = localOrder.paymentMethod?.toLowerCase() || '';
@@ -900,10 +934,28 @@ const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClos
 
                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
                        <div className="text-xs">
+                           <p className="font-bold text-gray-700 uppercase flex items-center gap-1.5"><Printer className="w-3.5 h-3.5" /> Comanda (agente de impressão)</p>
+                           <p className="text-gray-500 mt-0.5">
+                               {comandaState === 'queued' ? 'Enviado! O agente imprime em instantes (ele precisa estar aberto).' :
+                                comandaState === 'error' ? `Não foi possível enviar: ${comandaErr}` :
+                                (localOrder as any).comanda_impressa ? 'Já impressa pelo agente.' : 'Ainda não impressa pelo agente.'}
+                           </p>
+                       </div>
+                       <button
+                           onClick={handleRequeueComanda}
+                           disabled={comandaState === 'sending'}
+                           className="shrink-0 px-3 py-2 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold disabled:opacity-50"
+                       >
+                           {comandaState === 'sending' ? 'Enviando...' : 'Reimprimir comanda'}
+                       </button>
+                   </div>
+
+                   <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 flex items-center justify-between gap-3">
+                       <div className="text-xs">
                            <p className="font-bold text-gray-700 uppercase flex items-center gap-1.5"><Tag className="w-3.5 h-3.5" /> Etiqueta (agente de impressão)</p>
                            <p className="text-gray-500 mt-0.5">
-                               {labelState === 'queued' ? 'Enviado! O agente imprime em instantes.' :
-                                labelState === 'error' ? 'Não foi possível enviar. Confira a coluna etiqueta_impressa no banco.' :
+                               {labelState === 'queued' ? 'Enviado! O agente imprime em instantes (ele precisa estar aberto).' :
+                                labelState === 'error' ? `Não foi possível enviar: ${labelErr}` :
                                 (localOrder as any).etiqueta_impressa ? 'Já impressa pelo agente.' : 'Ainda não impressa pelo agente.'}
                            </p>
                        </div>
