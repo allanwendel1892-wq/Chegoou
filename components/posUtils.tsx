@@ -55,7 +55,7 @@ export const beep = (ok: boolean) => {
 };
 
 /** Saldo do produto nos cards do PDV e das mesas. Não aparece para quem não controla estoque. */
-export const StockTag: React.FC<{ stock?: Availability }> = ({ stock }) => !stock ? null : (
+export const StockTag: React.FC<{ stock?: Availability }> = ({ stock }) => !stock || stock.available === null ? null : (
     <span className={`block mt-1 text-[11px] font-bold ${stock.available > 0 ? 'text-gray-500' : 'text-red-600'}`}>
         {stock.available > 0 ? (stock.mode === 'recipe' ? `Dá para fazer ${formatQty(stock.available)}` : `${formatQty(stock.available)} em estoque`) : 'Sem estoque'}
     </span>

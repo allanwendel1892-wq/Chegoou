@@ -1,7 +1,7 @@
 import React from 'react';
-import { AlertCircle, Loader2, Plus, Trash2 } from 'lucide-react';
+import { AlertCircle, CheckCircle, Loader2, Plus, Trash2 } from 'lucide-react';
 import {
-    InventoryItem, ProductStockForm, RecipeLine, StockMode, emptyLine, parseDecimal, toBaseAmount, unitsFor, withStockItem,
+    InventoryItem, ProductStockForm, RecipeLine, StockMode, emptyLine, optionNames, optionSource, ownRecipe, parseDecimal, toBaseAmount, unitsFor, withStockItem,
 } from '../services/stockService';
 
 const FIELD = 'w-full min-w-0 bg-white border border-gray-200 rounded-lg px-3 py-2.5 text-base lg:text-sm outline-none focus:ring-2 focus:ring-red-500';
@@ -52,11 +52,46 @@ export const RecipeLinesEditor: React.FC<{ lines: RecipeLine[]; items: Inventory
 const MODES: { value: StockMode; title: string; hint: string }[] = [
     { value: 'none', title: 'Não controlar', hint: 'A venda não mexe no estoque.' },
     { value: 'unit', title: 'Por quantidade', hint: 'Refrigerante, água, doce pronto.' },
-    { value: 'recipe', title: 'Por ficha técnica', hint: 'Hambúrguer, pizza, porção.' },
+    { value: 'recipe', title: 'Por ficha técnica', hint: 'Hambúrguer, pizza, combo. O sistema busca as fichas do Estoque.' },
 ];
 
-/** Bloco "Controle de estoque" do cadastro de produto. */
-const ProductStockSection: React.FC<{ form: ProductStockForm; onChange: (form: ProductStockForm) => void }> = ({ form, onChange }) => {
+interface StockProduct { id: string; name: string; groups?: { options?: { name: string }[] }[]; }
+
+/** Mostra o que o sistema encontrou para este produto. Não edita nada. */
+const RecipeCheck: React.FC<{ form: ProductStockForm; product: StockProduct; products: StockProduct[] }> = ({ form, product, products }) => {
+    const names = optionNames(product);
+    const own = ownRecipe(product, form.config.recipes).length > 0;
+    const sources = names.map(name => ({ name, kind: optionSource(name, product.id, products, form.config).kind }));
+    const units = sources.filter(s => s.kind === 'unit').length;
+    const recipes = sources.filter(s => s.kind === 'recipe' || s.kind === 'product').length;
+    const missing = sources.filter(s => s.kind === 'none').map(s => s.name);
+
+    const found = [
+        own && 'Ficha do produto encontrada',
+        recipes > 0 && `${recipes} ${recipes === 1 ? 'opção com ficha' : 'opções com ficha'}`,
+        units > 0 && `${units} ${units === 1 ? 'opção por quantidade' : 'opções por quantidade'}`,
+    ].filter(Boolean) as string[];
+    return (
+        <div className="bg-white border border-gray-200 rounded-lg p-3 space-y-2 text-sm">
+            {found.map(text => <p key={text} className="text-green-700 font-bold flex items-center gap-2"><CheckCircle className="w-4 h-4 shrink-0" /> {text}</p>)}
+            {missing.length > 0 && <p className="text-amber-800 flex items-start gap-2"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /><span><strong>Sem ficha:</strong> {missing.join(', ')}</span></p>}
+            {names.length === 0 && !own && <p className="text-amber-800 flex items-start gap-2"><AlertCircle className="w-4 h-4 shrink-0 mt-0.5" /> Nenhuma ficha com o nome deste produto.</p>}
+            {(missing.length > 0 || (names.length === 0 && !own)) && <p className="text-xs text-gray-500">Cadastre em Estoque, na aba Fichas técnicas, com o mesmo nome.</p>}
+        </div>
+    );
+};
+
+interface ProductStockSectionProps {
+    form: ProductStockForm;
+    onChange: (form: ProductStockForm) => void;
+    product: StockProduct;
+    products: StockProduct[];
+    editRecipe?: boolean; // só a tela de Estoque cadastra insumos
+}
+
+/** Bloco "Controle de estoque" do produto: diz ao sistema onde olhar na hora da venda. */
+const ProductStockSection: React.FC<ProductStockSectionProps> = ({ form, onChange, product, products, editRecipe }) => {
+    const hasOptions = optionNames(product).length > 0;
     const set = (change: Partial<ProductStockForm>) => onChange({ ...form, ...change });
 
     return (
@@ -99,9 +134,26 @@ const ProductStockSection: React.FC<{ form: ProductStockForm; onChange: (form: P
                         </div>
                     )}
 
-                    {form.mode === 'recipe' && <RecipeLinesEditor lines={form.lines} items={form.items} onChange={lines => set({ lines })} />}
+                    {form.mode === 'recipe' && (
+                        <>
+                            <RecipeCheck form={form} product={product} products={products} />
+                            {hasOptions && (
+                                <div>
+                                    <label className={LABEL}>Quanto da ficha este produto gasta (%)</label>
+                                    <input inputMode="decimal" value={form.percent} onChange={e => set({ percent: e.target.value })} placeholder="100" className={`${FIELD} mt-1`} />
+                                    <p className="text-xs text-gray-500 mt-1">100 usa a ficha inteira do sabor. Numa pizza menor, use por exemplo 50.</p>
+                                </div>
+                            )}
+                            {editRecipe && (
+                                <div className="space-y-2">
+                                    <label className={LABEL}>{hasOptions ? 'Insumos que saem sempre, com qualquer sabor (opcional)' : 'Insumos deste produto'}</label>
+                                    <RecipeLinesEditor lines={form.lines} items={form.items} onChange={lines => set({ lines })} />
+                                </div>
+                            )}
+                        </>
+                    )}
 
-                    {form.mode !== 'none' && (
+                    {(form.mode === 'unit' || (form.mode === 'recipe' && !hasOptions)) && (
                         <label className="flex items-start gap-2 text-sm text-gray-700 cursor-pointer">
                             <input type="checkbox" checked={form.block} onChange={e => set({ block: e.target.checked })} className="w-4 h-4 mt-0.5 text-red-600 focus:ring-red-500 rounded" />
                             Mostrar como esgotado para o cliente quando acabar

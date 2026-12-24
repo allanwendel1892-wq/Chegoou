@@ -6,7 +6,7 @@ import ProductStockSection, { RecipeLinesEditor } from './ProductStockSection';
 import {
     InventoryItem, MoveType, ProductStockForm, RecipeLine, StockMode, StockMovement, StockRecipe, blankStockForm, buildStockArgs, emptyLine,
     fetchInventoryItems, fetchMovements, fetchRecipes, fetchStockErrorCount, formatQty, linesToPayload, loadStockForm, moveStock,
-    normalizeName, parseDecimal, recipeCost, retryStockErrors, saveOptionRecipe, saveStockForm, stockKey, toRecipeLine,
+    normalizeName, parseDecimal, recipeCost, retryStockErrors, saveOptionRecipe, saveStockForm, optionNames, optionSource as findSource, ownRecipe, toRecipeLine,
 } from '../services/stockService';
 
 /**
@@ -78,6 +78,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     const [items, setItems] = useState<InventoryItem[]>([]);
     const [recipes, setRecipes] = useState<StockRecipe[]>([]);
     const [modes, setModes] = useState<Record<string, StockMode>>({});
+    const [unitItems, setUnitItems] = useState<Record<string, string>>({});
     const [errorCount, setErrorCount] = useState(0);
     const [movements, setMovements] = useState<StockMovement[]>([]);
     const [movementItem, setMovementItem] = useState('');
@@ -100,13 +101,14 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
             const [inv, rec, settings, errors] = await Promise.all([
                 fetchInventoryItems(companyId),
                 fetchRecipes(companyId),
-                supabase.from('stock_product_settings').select('product_id, mode').eq('company_id', companyId),
+                supabase.from('stock_product_settings').select('*').eq('company_id', companyId),
                 fetchStockErrorCount(companyId),
             ]);
             if (settings.error) throw new Error(settings.error.message);
             setItems(inv);
             setRecipes(rec);
             setModes(Object.fromEntries((settings.data || []).map((s: any) => [String(s.product_id), s.mode as StockMode])));
+            setUnitItems(Object.fromEntries((settings.data || []).filter((s: any) => s.stock_item_id).map((s: any) => [String(s.product_id), String(s.stock_item_id)])));
             setErrorCount(errors);
             setLoadError('');
         } catch (e: any) {
@@ -149,28 +151,20 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     const shoppingList = useMemo(() => items.filter(i => i.currentStock <= i.minStock), [items]);
     const stockValue = useMemo(() => items.reduce((sum, i) => sum + Math.max(0, i.currentStock) * i.costPrice, 0), [items]);
 
-    /** Como uma opção dá baixa. Mesma ordem do banco: quantidade, ficha da opção, ficha do produto de mesmo nome. */
-    const optionSource = (name: string, ownerId?: string): { kind: 'unit' | 'recipe' | 'product' | 'none'; product?: Product } => {
-        const same = (mode: StockMode) => products.find(p => p.id !== ownerId && modes[p.id] === mode && stockKey(p.name) === stockKey(name) && stockKey(name));
-        const unit = same('unit');
-        if (unit) return { kind: 'unit', product: unit };
-        const key = normalizeName(name);
-        if (recipes.some(r => r.target === 'option' && r.option_key === key && (!ownerId || !r.product_id || r.product_id === ownerId))) return { kind: 'recipe' };
-        const recipe = same('recipe');
-        return recipe ? { kind: 'product', product: recipe } : { kind: 'none' };
-    };
+    const optionSource = (name: string, ownerId?: string) => findSource(name, ownerId, products, { modes, recipes });
 
-    /** Produto sem controle próprio, mas com sabores/bebidas que dão baixa. */
+    /** Quantos sabores/bebidas do produto o sistema sabe descontar. */
     const optionStats = (p: Product) => {
-        const names = (Array.isArray(p.groups) ? p.groups : []).flatMap(g => g.options || []).map(o => o.name).filter(Boolean);
+        const names = optionNames(p);
         return { total: names.length, controlled: names.filter(n => optionSource(n, p.id).kind !== 'none').length };
     };
 
     const visibleProducts = products.filter(p => {
         if (!normalizeName(p.name).includes(search)) return false;
-        if (!onlyUncontrolled || modes[p.id]) return !onlyUncontrolled;
+        if (!onlyUncontrolled) return true;
+        if (modes[p.id] !== 'recipe') return !modes[p.id];
         const { total, controlled } = optionStats(p);
-        return total === 0 || controlled < total;
+        return controlled < total || (total === 0 && ownRecipe(p, recipes).length === 0);
     });
 
     // Opções do cardápio agrupadas por nome + fichas de opções que não existem mais no cardápio
@@ -225,9 +219,11 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     };
 
     const deleteItem = (item: InventoryItem) => {
-        const used = recipes.filter(r => r.inventory_item_id === item.id)
-            .map(r => r.target === 'product' ? products.find(p => p.id === r.product_id)?.name : r.option_name).filter(Boolean);
-        if (used.length > 0) { alert(`"${item.name}" é usado em: ${used.join(', ')}. Retire o item dessas fichas antes de excluir.`); return; }
+        const used = [
+            ...recipes.filter(r => r.inventory_item_id === item.id).map(r => r.target === 'product' ? products.find(p => p.id === r.product_id)?.name : r.option_name),
+            ...products.filter(p => unitItems[p.id] === item.id).map(p => p.name),
+        ].filter(Boolean);
+        if (used.length > 0) { alert(`"${item.name}" é usado em: ${used.join(', ')}. Retire o item desses cadastros antes de excluir.`); return; }
         if (!window.confirm(`Excluir "${item.name}" do estoque? O saldo atual será perdido.`)) return;
         run(async () => {
             const { error } = await supabase.from('inventory_items').delete().eq('id', item.id).eq('company_id', companyId);
@@ -256,8 +252,8 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     const saveProduct = () => {
         if (!productForm) return;
         if (productForm.form.status !== 'ready') { alert('O estoque deste produto ainda não carregou.'); return; }
-        try { buildStockArgs(productForm.form); } catch (e: any) { alert(e.message); return; }
-        run(() => saveStockForm(companyId, productForm.product.id, productForm.product.name, productForm.form), () => setProductForm(null));
+        try { buildStockArgs(productForm.form, true); } catch (e: any) { alert(e.message); return; }
+        run(() => saveStockForm(companyId, productForm.product.id, productForm.product.name, productForm.form, true), () => setProductForm(null));
     };
 
     const optionLines = (key: string, scope: string): RecipeLine[] => {
@@ -419,7 +415,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
         { id: 'movimentos', label: 'Movimentações', Icon: History },
         { id: 'checklist', label: 'Lista de compras', Icon: ListChecks },
     ];
-    const itemUsed = !!itemForm?.id && recipes.some(r => r.inventory_item_id === itemForm.id);
+    const itemUsed = !!itemForm?.id && (recipes.some(r => r.inventory_item_id === itemForm.id) || Object.values(unitItems).includes(itemForm.id));
 
     const searchBox = (placeholder: string) => (
         <div className="relative flex-1">
@@ -528,20 +524,21 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
                         <div className="divide-y divide-gray-50">
                             {visibleProducts.map(p => {
                                 const mode = modes[p.id] || 'none';
-                                const list = recipes.filter(r => r.target === 'product' && r.product_id === p.id);
-                                const cost = recipeCost(list, items);
-                                const stats = mode === 'none' ? optionStats(p) : { total: 0, controlled: 0 };
-                                const byOptions = stats.controlled > 0;
+                                const list = mode === 'recipe' ? ownRecipe(p, recipes) : [];
+                                const unitItem = mode === 'unit' ? items.find(i => i.id === (unitItems[p.id] || recipes.find(r => r.target === 'product' && r.product_id === p.id)?.inventory_item_id)) : undefined;
+                                const stats = mode === 'recipe' ? optionStats(p) : { total: 0, controlled: 0 };
+                                const cost = unitItem ? unitItem.costPrice : stats.total === 0 ? recipeCost(list, items) : 0;
                                 return (
                                     <div key={p.id} className="px-6 py-4 flex flex-wrap items-center gap-x-4 gap-y-2">
                                         <div className="flex-1 min-w-[12rem]">
                                             <p className="font-bold text-gray-900">{p.name}</p>
-                                            {mode === 'recipe' && <p className="text-sm text-gray-500">{describe(list)}</p>}
-                                            {mode === 'unit' && <p className="text-sm text-gray-500">Sai 1 {items.find(i => i.id === list[0]?.inventory_item_id)?.name || 'item removido'} por venda</p>}
-                                            {byOptions && <p className="text-sm text-gray-500">Desconta os sabores e opções escolhidos{stats.controlled < stats.total && <span className="text-amber-800">. Ainda sem controle: {stats.total - stats.controlled} de {stats.total}</span>}</p>}
+                                            {list.length > 0 && <p className="text-sm text-gray-500">{describe(list)}</p>}
+                                            {mode === 'unit' && <p className="text-sm text-gray-500">Sai 1 {unitItem?.name || 'item removido'} por venda</p>}
+                                            {stats.total > 0 && <p className="text-sm text-gray-500">Desconta os sabores e opções escolhidos{stats.controlled < stats.total && <span className="text-amber-800">. Ainda sem controle: {stats.total - stats.controlled} de {stats.total}</span>}</p>}
+                                            {mode === 'recipe' && stats.total === 0 && list.length === 0 && <p className="text-sm text-amber-800">Nenhuma ficha com este nome. Clique em Editar para cadastrar os insumos.</p>}
                                         </div>
                                         {cost > 0 && <span className="text-sm text-gray-600 whitespace-nowrap">Custo R$ {cost.toFixed(2)}{p.price > 0 && ` (${Math.round(cost / p.price * 100)}% do preço)`}</span>}
-                                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${byOptions ? MODE_LABEL.recipe.cls : MODE_LABEL[mode].cls}`}>{byOptions ? 'Pelas opções' : MODE_LABEL[mode].text}</span>
+                                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${MODE_LABEL[mode].cls}`}>{MODE_LABEL[mode].text}</span>
                                         <button onClick={() => openProduct(p)} className="px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50 rounded-lg">{mode === 'none' ? 'Configurar' : 'Editar'}</button>
                                     </div>
                                 );
@@ -769,7 +766,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
             {/* MODAL DE ESTOQUE DO PRODUTO */}
             {productForm && (
                 <Modal title={productForm.product.name} onClose={() => setProductForm(null)} onSave={saveProduct} saveLabel="Salvar" busy={busy}>
-                    <ProductStockSection form={productForm.form} onChange={form => setProductForm({ ...productForm, form })} />
+                    <ProductStockSection editRecipe product={productForm.product} products={products} form={productForm.form} onChange={form => setProductForm({ ...productForm, form })} />
                 </Modal>
             )}
 

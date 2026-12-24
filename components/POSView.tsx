@@ -114,7 +114,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         // No balcão o estoque só avisa: o produto está na mão de quem vende
         const stock = availability[product.id];
         const inCart = cart.filter(i => i.product.id === product.id).reduce((sum, i) => sum + i.quantity, 0);
-        if (stock && inCart + quantity > stock.available) showToast('error', `${product.name}: estoque registrado é ${stock.available}`);
+        if (stock && stock.available !== null && inCart + quantity > stock.available) showToast('error', `${product.name}: estoque registrado é ${stock.available}`);
         const { optionsTotal, formattedOptions } = processGroupedOptions(options);
         const finalPrice = product.price + optionsTotal;
 
@@ -158,7 +158,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         addToCart(product, [], 1);
         const stock = availability[product.id];
         const inCart = cart.filter(i => i.product.id === product.id).reduce((sum, i) => sum + i.quantity, 0);
-        if (!stock || inCart + 1 <= stock.available) showToast('ok', `${product.name}  •  R$ ${product.price.toFixed(2)}`);
+        if (!stock || stock.available === null || inCart + 1 <= stock.available) showToast('ok', `${product.name}  •  R$ ${product.price.toFixed(2)}`);
     };
 
     useBarcodeScanner(handleScan, activeTab === 'pdv' && !selectedProduct && !isMobileCartOpen);

@@ -3204,7 +3204,7 @@ delete updated.mapLink;
                                 <span className="text-sm font-bold text-gray-700">Disponível para venda</span>
                             </label>
 
-                            <ProductStockSection form={stockForm} onChange={setStockForm} />
+                            <ProductStockSection form={stockForm} onChange={setStockForm} products={products} product={{ id: editingProductId || '', name: newProduct.name || '', groups: newProduct.groups }} />
 
                             {/* Complementos */}
                             <div className="bg-gray-50 rounded-xl p-3 border border-gray-200 space-y-3">
@@ -3357,10 +3357,10 @@ delete updated.mapLink;
         <div className="flex flex-col gap-1">
             <span className="text-[10px] font-bold bg-gray-100 text-gray-600 px-2 py-0.5 rounded uppercase w-fit">{product.category}</span>
             <span className="font-bold text-base text-gray-900 whitespace-nowrap">R$ {product.price.toFixed(2)}</span>
-            {stockAvailability[product.id] && (
-                <span className={`text-xs font-bold ${stockAvailability[product.id].available > 0 ? 'text-gray-600' : 'text-red-600'}`}>
-                    {stockAvailability[product.id].available > 0
-                        ? (stockAvailability[product.id].mode === 'unit' ? `Estoque: ${formatQty(stockAvailability[product.id].available)}` : `Dá para fazer: ${formatQty(stockAvailability[product.id].available)}`)
+            {stockAvailability[product.id] && stockAvailability[product.id].available !== null && (
+                <span className={`text-xs font-bold ${stockAvailability[product.id].available! > 0 ? 'text-gray-600' : 'text-red-600'}`}>
+                    {stockAvailability[product.id].available! > 0
+                        ? (stockAvailability[product.id].mode === 'unit' ? `Estoque: ${formatQty(stockAvailability[product.id].available!)}` : `Dá para fazer: ${formatQty(stockAvailability[product.id].available!)}`)
                         : 'Sem estoque'}
                 </span>
             )}
