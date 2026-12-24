@@ -39,7 +39,7 @@ const ClientView = lazy(() => import('./components/ClientView'));
 // --- SERVIÇOS E UTILITÁRIOS ---
 import { supabase } from './services/supabaseClient';
 import { PaymentService } from './services/paymentService';
-import { fetchAvailability, normalizeName, sellLimit } from './services/stockService';
+import { cartUsage, fetchAvailability, normalizeName, sellLimit } from './services/stockService';
 import { 
     Loader2, 
     AlertCircle, 
@@ -1348,16 +1348,13 @@ const App: React.FC = () => {
 
     // Confere o estoque na hora de fechar (outro cliente pode ter levado o último)
     const stock = await fetchAvailability(companyId).catch(() => ({}));
-    const requested = new Map<string, { name: string; quantity: number }>();
-    cartItems.forEach((i: any) => {
-        const id = String(i.product.id);
-        requested.set(id, { name: i.product.name, quantity: (requested.get(id)?.quantity || 0) + i.quantity });
-    });
-    const missing = Array.from(requested).filter(([id, r]) => r.quantity > sellLimit(stock, id));
+    const missing = Object.entries(cartUsage(stock, products, cartItems))
+        .filter(([id, quantity]) => quantity > sellLimit(stock, id))
+        .map(([id]) => ({ id, name: products.find(p => p.id === id)?.name || 'Produto' }));
     if (missing.length > 0) {
-        alert("Estoque insuficiente:\n" + missing.map(([id, r]) => {
+        alert("Estoque insuficiente:\n" + missing.map(({ id, name }) => {
             const left = sellLimit(stock, id);
-            return left > 0 ? `${r.name}: só temos ${left}` : `${r.name}: esgotado`;
+            return left > 0 ? `${name}: só temos ${left}` : `${name}: esgotado`;
         }).join("\n") + "\n\nAjuste sua sacola e tente de novo.");
         return null;
     }

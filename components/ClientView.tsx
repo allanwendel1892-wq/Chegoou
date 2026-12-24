@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Company, Product, Order, ChatMessage, Address, CreditCard as CreditCardType, ProductOption, User, Coupon } from '../types';
 import { Search, MapPin, Star, ShoppingBag, Plus, CreditCard, ChevronRight, Clock, CheckCircle, X, Bike, Store, Home, FileText, User as UserIcon, Wallet, MessageCircle, Send, ArrowLeft, Trash2, Loader2, Navigation, MousePointer2, Map as MapIcon, Pizza, Utensils, UtensilsCrossed, Fish, Coffee, Cake, ShoppingCart, Salad, DollarSign, QrCode, Copy, Timer, Settings, LogOut, Crosshair, AlertCircle, ClipboardCheck, ScanLine, XCircle, Ticket } from 'lucide-react';
 import QuantityStepper from './QuantityStepper';
-import { sellLimit, useStockAvailability } from '../services/stockService';
+import { optionLeft, sellLimit, unitsLeft, useStockAvailability } from '../services/stockService';
 
 declare global {
   interface Window {
@@ -104,8 +104,10 @@ const ClientView: React.FC<ClientViewProps> = ({
   const { availability, refresh: refreshStock } = useStockAvailability(stockCompanyId);
 
   /** Quantas unidades ainda cabem na sacola (Infinity quando a loja não limita). */
-  const stockLeft = (productId: string) =>
-    sellLimit(availability, productId) - cart.filter(i => i.product.id === productId).reduce((sum, i) => sum + i.quantity, 0);
+  const stockLeft = (product: Product, optionNames: string[] = []) => unitsLeft(availability, products, cart, product, optionNames);
+  const customLeft = customizingProduct ? stockLeft(customizingProduct, Object.values(selections).flat().map(o => o.name)) : Infinity;
+  // Escolher uma bebida com pouco saldo reduz a quantidade já marcada
+  useEffect(() => { if (customLeft >= 1) setCustomQty(q => Math.min(q, customLeft)); }, [customLeft]);
   const [chatInput, setChatInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -304,7 +306,7 @@ const ClientView: React.FC<ClientViewProps> = ({
   };
 
   const openProductModal = (product: Product) => {
-    if (stockLeft(product.id) <= 0) { alert(`${product.name}: não há mais unidades disponíveis.`); return; }
+    if (stockLeft(product) <= 0) { alert(`${product.name}: não há mais unidades disponíveis.`); return; }
     setCustomizingProduct(product);
     setSelections({});
     setCustomQty(1);
@@ -796,7 +798,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                                     <div className="flex justify-between">
                                         <div className="font-medium text-gray-800">{i.product.name}</div>
                                         <div className="flex gap-3 items-center font-bold text-brand">
-                                            <QuantityStepper size="sm" value={i.quantity} onChange={q => setCartQuantity(idx, q)} max={i.quantity + Math.max(0, stockLeft(i.product.id))} />
+                                            <QuantityStepper size="sm" value={i.quantity} onChange={q => setCartQuantity(idx, q)} max={i.quantity + Math.max(0, stockLeft(i.product, (i.selectedOptions || []).map(o => o.optionName)))} />
                                             <span className="whitespace-nowrap">R$ {(i.finalPrice * i.quantity).toFixed(2)}</span>
                                             <button onClick={() => removeFromCart(idx)} className="p-1 hover:bg-red-50 rounded-lg text-red-500 transition-colors">
                                                 <Trash2 className="w-4 h-4"/>
@@ -906,7 +908,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                                {g.options.map(o => (
                                    <div 
                                        key={o.id} 
-                                       onClick={() => setSelections(prev => { 
+                                       onClick={() => (optionLeft(availability, products, cart, customizingProduct, o.name) > 0 || (selections[g.id]||[]).some(s=>s.id===o.id)) && setSelections(prev => { 
                                            const curr = prev[g.id] || []; 
                                            const exists = curr.find(x => x.id === o.id); 
                                            if (exists) return { ...prev, [g.id]: curr.filter(x => x.id !== o.id) }; 
@@ -917,14 +919,14 @@ const ClientView: React.FC<ClientViewProps> = ({
                                        className={`p-3 border rounded-xl mt-2 flex justify-between items-center cursor-pointer transition-all active:scale-[0.98] 
                                            ${(selections[g.id]||[]).some(s=>s.id===o.id) 
                                                ? 'bg-red-50 border-red-500 text-red-700 shadow-sm' 
-                                               : 'bg-white border-gray-200 hover:bg-gray-50'
+                                               : optionLeft(availability, products, cart, customizingProduct, o.name) <= 0 ? 'bg-gray-100 border-gray-200 opacity-60' : 'bg-white border-gray-200 hover:bg-gray-50'
                                            }`
                                        }
                                    >
                                        <span>{o.name}</span>
                                        <span className="font-bold text-sm">
                                            {(selections[g.id]||[]).some(s=>s.id===o.id) && <CheckCircle className="inline w-4 h-4 mr-1"/>}
-                                           {o.price > 0 ? `+ R$ ${o.price.toFixed(2)}` : 'Grátis'}
+                                           {optionLeft(availability, products, cart, customizingProduct, o.name) <= 0 && !(selections[g.id]||[]).some(s=>s.id===o.id) ? 'Esgotado' : o.price > 0 ? `+ R$ ${o.price.toFixed(2)}` : 'Grátis'}
                                        </span>
                                    </div>
                                ))}
@@ -933,7 +935,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                    </div>
                    
                    <div className="p-4 border-t border-gray-100 bg-gray-50 shrink-0 flex items-center gap-3">
-                       <QuantityStepper value={customQty} onChange={setCustomQty} max={stockLeft(customizingProduct.id)} />
+                       <QuantityStepper value={customQty} onChange={setCustomQty} max={customLeft} />
                        <button 
                            onClick={() => { 
                                if (customizingProduct && customizingProduct.groups) {

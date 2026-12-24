@@ -6,7 +6,7 @@ import ProductStockSection, { RecipeLinesEditor } from './ProductStockSection';
 import {
     InventoryItem, MoveType, ProductStockForm, RecipeLine, StockMode, StockMovement, StockRecipe, blankStockForm, buildStockArgs, emptyLine,
     fetchInventoryItems, fetchMovements, fetchRecipes, fetchStockErrorCount, formatQty, linesToPayload, loadStockForm, moveStock,
-    normalizeName, parseDecimal, recipeCost, retryStockErrors, saveOptionRecipe, saveStockForm, toRecipeLine,
+    normalizeName, parseDecimal, recipeCost, retryStockErrors, saveOptionRecipe, saveStockForm, stockKey, toRecipeLine,
 } from '../services/stockService';
 
 /**
@@ -86,7 +86,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     const [itemForm, setItemForm] = useState<(typeof BLANK_ITEM & { id?: string }) | null>(null);
     const [move, setMove] = useState<{ item: InventoryItem; type: MoveType; qty: string; cost: string; note: string } | null>(null);
     const [productForm, setProductForm] = useState<{ product: Product; form: ProductStockForm } | null>(null);
-    const [optionForm, setOptionForm] = useState<{ name: string; key: string; products: Product[]; scope: string; lines: RecipeLine[] } | null>(null);
+    const [optionForm, setOptionForm] = useState<{ name: string; key: string; products: Product[]; scope: string; lines: RecipeLine[]; isNew?: boolean } | null>(null);
 
     // Checklist e histórico de listas
     const [checklistState, setChecklistState] = useState<Record<string, { selected: boolean, amount: string }>>({});
@@ -149,8 +149,29 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     const shoppingList = useMemo(() => items.filter(i => i.currentStock <= i.minStock), [items]);
     const stockValue = useMemo(() => items.reduce((sum, i) => sum + Math.max(0, i.currentStock) * i.costPrice, 0), [items]);
 
-    const visibleProducts = products.filter(p =>
-        normalizeName(p.name).includes(search) && (!onlyUncontrolled || !modes[p.id]));
+    /** Como uma opção dá baixa. Mesma ordem do banco: quantidade, ficha da opção, ficha do produto de mesmo nome. */
+    const optionSource = (name: string, ownerId?: string): { kind: 'unit' | 'recipe' | 'product' | 'none'; product?: Product } => {
+        const same = (mode: StockMode) => products.find(p => p.id !== ownerId && modes[p.id] === mode && stockKey(p.name) === stockKey(name) && stockKey(name));
+        const unit = same('unit');
+        if (unit) return { kind: 'unit', product: unit };
+        const key = normalizeName(name);
+        if (recipes.some(r => r.target === 'option' && r.option_key === key && (!ownerId || !r.product_id || r.product_id === ownerId))) return { kind: 'recipe' };
+        const recipe = same('recipe');
+        return recipe ? { kind: 'product', product: recipe } : { kind: 'none' };
+    };
+
+    /** Produto sem controle próprio, mas com sabores/bebidas que dão baixa. */
+    const optionStats = (p: Product) => {
+        const names = (Array.isArray(p.groups) ? p.groups : []).flatMap(g => g.options || []).map(o => o.name).filter(Boolean);
+        return { total: names.length, controlled: names.filter(n => optionSource(n, p.id).kind !== 'none').length };
+    };
+
+    const visibleProducts = products.filter(p => {
+        if (!normalizeName(p.name).includes(search)) return false;
+        if (!onlyUncontrolled || modes[p.id]) return !onlyUncontrolled;
+        const { total, controlled } = optionStats(p);
+        return total === 0 || controlled < total;
+    });
 
     // Opções do cardápio agrupadas por nome + fichas de opções que não existem mais no cardápio
     const optionRows = useMemo(() => {
@@ -168,7 +189,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
         return Array.from(map.values()).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     }, [products, recipes]);
     const visibleOptions = optionRows.filter(o => o.name && normalizeName(o.name).includes(search)
-        && (!onlyUncontrolled || !recipes.some(r => r.option_key === o.key)));
+        && (!onlyUncontrolled || optionSource(o.name, o.products.length === 1 ? o.products[0].id : undefined).kind === 'none'));
 
     const describe = (list: StockRecipe[]) => list.map(r => {
         const item = items.find(i => i.id === r.inventory_item_id);
@@ -246,9 +267,17 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
 
     const saveOption = () => {
         if (!optionForm) return;
+        const name = optionForm.name.trim();
+        if (!name) { alert('Informe o nome do sabor ou opção.'); return; }
+        if (optionForm.isNew) {
+            const source = optionSource(name);
+            if (source.kind === 'unit') { alert(`"${name}" já é controlado por quantidade no produto "${source.product!.name}". Não precisa de ficha.`); return; }
+            if (recipes.some(r => r.target === 'option' && r.option_key === normalizeName(name))) { alert(`Já existe uma ficha para "${name}". Use o botão Editar na lista.`); return; }
+        }
         let lines: { item: string; amount: number }[];
         try { lines = linesToPayload(optionForm.lines, items); } catch (e: any) { alert(e.message); return; }
-        run(() => saveOptionRecipe(companyId, optionForm.name, optionForm.scope || null, lines), () => setOptionForm(null));
+        if (optionForm.isNew && lines.length === 0) { alert('Adicione pelo menos um insumo.'); return; }
+        run(() => saveOptionRecipe(companyId, name, optionForm.scope || null, lines), () => setOptionForm(null));
     };
 
     const deleteOrphan = (row: { name: string; key: string }) => {
@@ -491,6 +520,7 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
                         <label className="flex items-center gap-2 text-sm font-bold text-gray-700 cursor-pointer whitespace-nowrap">
                             <input type="checkbox" checked={onlyUncontrolled} onChange={e => setOnlyUncontrolled(e.target.checked)} className="w-5 h-5 accent-red-600" /> Só os sem controle
                         </label>
+                        <button onClick={() => setOptionForm({ name: '', key: '', products: [], scope: '', lines: [emptyLine()], isNew: true })} className={`${PRIMARY} whitespace-nowrap`}><Plus className="w-5 h-5" /> Nova ficha técnica</button>
                     </div>
 
                     <section className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
@@ -500,15 +530,18 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
                                 const mode = modes[p.id] || 'none';
                                 const list = recipes.filter(r => r.target === 'product' && r.product_id === p.id);
                                 const cost = recipeCost(list, items);
+                                const stats = mode === 'none' ? optionStats(p) : { total: 0, controlled: 0 };
+                                const byOptions = stats.controlled > 0;
                                 return (
                                     <div key={p.id} className="px-6 py-4 flex flex-wrap items-center gap-x-4 gap-y-2">
                                         <div className="flex-1 min-w-[12rem]">
                                             <p className="font-bold text-gray-900">{p.name}</p>
                                             {mode === 'recipe' && <p className="text-sm text-gray-500">{describe(list)}</p>}
                                             {mode === 'unit' && <p className="text-sm text-gray-500">Sai 1 {items.find(i => i.id === list[0]?.inventory_item_id)?.name || 'item removido'} por venda</p>}
+                                            {byOptions && <p className="text-sm text-gray-500">Desconta os sabores e opções escolhidos{stats.controlled < stats.total && <span className="text-amber-800">. Ainda sem controle: {stats.total - stats.controlled} de {stats.total}</span>}</p>}
                                         </div>
                                         {cost > 0 && <span className="text-sm text-gray-600 whitespace-nowrap">Custo R$ {cost.toFixed(2)}{p.price > 0 && ` (${Math.round(cost / p.price * 100)}% do preço)`}</span>}
-                                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${MODE_LABEL[mode].cls}`}>{MODE_LABEL[mode].text}</span>
+                                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${byOptions ? MODE_LABEL.recipe.cls : MODE_LABEL[mode].cls}`}>{byOptions ? 'Pelas opções' : MODE_LABEL[mode].text}</span>
                                         <button onClick={() => openProduct(p)} className="px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50 rounded-lg">{mode === 'none' ? 'Configurar' : 'Editar'}</button>
                                     </div>
                                 );
@@ -527,19 +560,29 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
                                 const general = recipes.filter(r => r.target === 'option' && r.option_key === o.key && !r.product_id);
                                 const specific = new Set(recipes.filter(r => r.target === 'option' && r.option_key === o.key && r.product_id).map(r => r.product_id)).size;
                                 const orphan = o.products.length === 0;
-                                const has = general.length > 0 || specific > 0;
+                                const source = optionSource(o.name, o.products.length === 1 ? o.products[0].id : undefined);
+                                const has = source.kind === 'recipe';
+                                const label = MODE_LABEL[source.kind === 'unit' ? 'unit' : source.kind === 'none' ? 'none' : 'recipe'];
                                 return (
                                     <div key={o.key} className="px-6 py-4 flex flex-wrap items-center gap-x-4 gap-y-2">
                                         <div className="flex-1 min-w-[12rem]">
                                             <p className="font-bold text-gray-900">{o.name}</p>
-                                            {general.length > 0 && <p className="text-sm text-gray-500">{describe(general)}</p>}
-                                            {specific > 0 && <p className="text-sm text-gray-500">Ficha própria em {specific} {specific === 1 ? 'produto' : 'produtos'}</p>}
-                                            {orphan && <p className="text-sm text-amber-800">Não existe opção com esse nome no cardápio, então esta ficha não é usada.</p>}
+                                            {source.kind === 'unit' && <p className="text-sm text-gray-500">Usa o mesmo saldo do produto {source.product!.name}</p>}
+                                            {source.kind === 'product' && <p className="text-sm text-gray-500">Usa a ficha do produto {source.product!.name}</p>}
+                                            {has && general.length > 0 && <p className="text-sm text-gray-500">{describe(general)}</p>}
+                                            {has && specific > 0 && <p className="text-sm text-gray-500">Ficha própria em {specific} {specific === 1 ? 'produto' : 'produtos'}</p>}
+                                            {orphan && <p className="text-sm text-amber-800">Ainda não está no cardápio. Adicione uma opção com este mesmo nome no produto.</p>}
                                         </div>
-                                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${MODE_LABEL[has ? 'recipe' : 'none'].cls}`}>{MODE_LABEL[has ? 'recipe' : 'none'].text}</span>
-                                        {orphan
-                                            ? <button onClick={() => deleteOrphan(o)} className="px-3 py-2 text-sm font-bold text-red-700 hover:bg-red-50 rounded-lg">Excluir</button>
-                                            : <button onClick={() => { const scope = general.length === 0 && specific > 0 ? recipes.find(r => r.option_key === o.key && r.product_id)!.product_id! : ''; setOptionForm({ ...o, scope, lines: optionLines(o.key, scope) }); }} className="px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50 rounded-lg">{has ? 'Editar' : 'Configurar'}</button>}
+                                        <span className={`px-3 py-1 rounded-full text-xs font-bold ${label.cls}`}>{label.text}</span>
+                                        {orphan && <button onClick={() => deleteOrphan(o)} className="px-3 py-2 text-sm font-bold text-red-700 hover:bg-red-50 rounded-lg">Excluir</button>}
+                                        <button
+                                            onClick={() => {
+                                                if (source.kind === 'unit') { openProduct(source.product!); return; }
+                                                const scope = general.length === 0 && specific > 0 ? recipes.find(r => r.option_key === o.key && r.product_id)!.product_id! : '';
+                                                setOptionForm({ ...o, scope, lines: optionLines(o.key, scope) });
+                                            }}
+                                            className="px-3 py-2 text-sm font-bold text-blue-700 hover:bg-blue-50 rounded-lg"
+                                        >{source.kind === 'none' ? 'Configurar' : 'Editar'}</button>
                                     </div>
                                 );
                             })}
@@ -732,7 +775,15 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
 
             {/* MODAL DE FICHA DA OPÇÃO */}
             {optionForm && (
-                <Modal title={optionForm.name} onClose={() => setOptionForm(null)} onSave={saveOption} saveLabel="Salvar ficha" busy={busy}>
+                <Modal title={optionForm.isNew ? 'Nova ficha técnica' : optionForm.name} onClose={() => setOptionForm(null)} onSave={saveOption} saveLabel="Salvar ficha" busy={busy}>
+                    {optionForm.isNew ? (
+                        <div>
+                            <label className={LABEL}>Nome do sabor ou opção</label>
+                            <input list="menu-options" value={optionForm.name} onChange={e => setOptionForm({ ...optionForm, name: e.target.value })} className={FIELD} placeholder="Ex: Calabresa com Catupiry" />
+                            <datalist id="menu-options">{optionRows.filter(o => optionSource(o.name).kind === 'none').map(o => <option key={o.key} value={o.name} />)}</datalist>
+                            <p className="text-xs text-gray-500 mt-1">Use o mesmo nome que aparece no cardápio.</p>
+                        </div>
+                    ) : (
                     <div>
                         <label className={LABEL}>Esta ficha vale para</label>
                         <select value={optionForm.scope} onChange={e => setOptionForm({ ...optionForm, scope: e.target.value, lines: optionLines(optionForm.key, e.target.value) })} className={FIELD}>
@@ -741,8 +792,9 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
                         </select>
                         <p className="text-xs text-gray-500 mt-1">Use uma ficha por produto quando a quantidade muda com o tamanho.</p>
                     </div>
+                    )}
                     <RecipeLinesEditor lines={optionForm.lines} items={items} onChange={lines => setOptionForm({ ...optionForm, lines })} />
-                    <p className="text-xs text-gray-500">Para parar de controlar, remova todos os insumos e salve.</p>
+                    {!optionForm.isNew && <p className="text-xs text-gray-500">Para parar de controlar, remova todos os insumos e salve.</p>}
                 </Modal>
             )}
         </div>

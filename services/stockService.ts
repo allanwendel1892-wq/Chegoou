@@ -63,6 +63,9 @@ export const formatQty = (n: number) => n.toLocaleString('pt-BR', { maximumFract
 export const normalizeName = (s: any) =>
     String(s ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
 
+/** Mesma regra da função stock_key do banco: ignora também espaço, hífen e pontuação. */
+export const stockKey = (s: any) => normalizeName(s).replace(/[^a-z0-9]/g, '');
+
 // ---------------------------------------------------------------- unidades
 const SUB_UNITS: Record<string, { label: string; factor: number }> = {
     KG: { label: 'g', factor: 0.001 },
@@ -162,6 +165,42 @@ export const fetchAvailability = async (companyId: string): Promise<Availability
 export const sellLimit = (map: AvailabilityMap, productId: string): number => {
     const a = map[String(productId)];
     return a && a.block ? a.available : Infinity;
+};
+
+interface MenuProduct { id: string; companyId: string; name: string; }
+interface CartLine { product: MenuProduct; quantity: number; selectedOptions?: { optionName?: string; name?: string }[]; }
+
+/** Produto por quantidade que tem o mesmo nome da opção (ex: "Coca 1L" dentro de um combo). */
+const unitProductFor = (map: AvailabilityMap, products: MenuProduct[], owner: MenuProduct, optionName: string) => {
+    const find = (key: string) => key ? products.find(p => p.companyId === owner.companyId && p.id !== owner.id && map[p.id]?.mode === 'unit' && stockKey(p.name) === key) : undefined;
+    return find(stockKey(optionName)) || find(stockKey(String(optionName).replace(/^\s*\d{1,2}\s*\/\s*\d{1,2}\s*/, '')));
+};
+
+/** Unidades de cada produto na sacola, somando as que entram como opção de combo. */
+export const cartUsage = (map: AvailabilityMap, products: MenuProduct[], cart: CartLine[]): Record<string, number> => {
+    const used: Record<string, number> = {};
+    const add = (id: string, quantity: number) => { used[id] = (used[id] || 0) + quantity; };
+    cart.forEach(line => {
+        add(line.product.id, line.quantity);
+        (line.selectedOptions || []).forEach(o => {
+            const linked = unitProductFor(map, products, line.product, o.optionName || o.name || '');
+            if (linked) add(linked.id, line.quantity);
+        });
+    });
+    return used;
+};
+
+/** Quantas unidades de um produto, com as opções escolhidas, ainda cabem na sacola (Infinity = sem limite). */
+export const unitsLeft = (map: AvailabilityMap, products: MenuProduct[], cart: CartLine[], product: MenuProduct, optionNames: string[] = []): number => {
+    const used = cartUsage(map, products, cart);
+    const ids = [product.id, ...optionNames.map(n => unitProductFor(map, products, product, n)?.id).filter((id): id is string => !!id)];
+    return Math.min(...ids.map(id => sellLimit(map, id) - (used[id] || 0)));
+};
+
+/** Quantas unidades de uma opção ainda cabem na sacola. */
+export const optionLeft = (map: AvailabilityMap, products: MenuProduct[], cart: CartLine[], product: MenuProduct, optionName: string): number => {
+    const linked = unitProductFor(map, products, product, optionName);
+    return linked ? sellLimit(map, linked.id) - (cartUsage(map, products, cart)[linked.id] || 0) : Infinity;
 };
 
 /** Mantém o saldo dos produtos atualizado na tela. Se o estoque não estiver ativo, fica vazio e nada muda. */
