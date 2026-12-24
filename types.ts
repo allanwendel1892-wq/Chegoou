@@ -81,25 +81,6 @@ export interface Company {
   adminPin?: string; // Senha numérica para bloquear módulos
 }
 
-// NOVO: Interface para Itens de Estoque/Insumos
-export interface InventoryItem {
-  id: string;
-  name: string;
-  category: string;
-  unit: 'KG' | 'L' | 'UN';
-  currentStock: number;
-  minStock: number;
-  costPrice: number;
-}
-
-// NOVO: Interface para Ficha Técnica / Composições
-export interface Composition {
-  id: string;
-  referenceId: string; // Link to Product ID or ProductOption ID
-  inventoryItemId: string; // Link to InventoryItem ID
-  amountNeeded: number;
-}
-
 export interface ProductOption {
   id: string;
   name: string;

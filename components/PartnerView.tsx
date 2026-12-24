@@ -13,7 +13,9 @@ import POSView from './POSView';
 import { BarcodeCameraButton } from './posUtils';
 import HistoryView from './HistoryView';
 import CashFlowView from './CashFlowView';
-import InventoryView, { InventoryItem } from './InventoryView';
+import InventoryView from './InventoryView';
+import ProductStockSection from './ProductStockSection';
+import { ProductStockForm, blankStockForm, buildStockArgs, formatQty, loadStockForm, saveStockForm, useStockAvailability } from '../services/stockService';
 import {
     PrintConfig,
     PrintTarget,
@@ -24,28 +26,14 @@ import {
     hasAnyPrinterConfigured,
 } from '../services/printService';
 
-// Componente isolado para não quebrar o React
-const InventoryModule = ({ companyId }: { companyId: string }) => {
-    const [inventoryItems, setInventoryItems] = useState<InventoryItem[]>([]);
-    
-    // O InventoryView agora vai assumir o controle total das buscas
-    return (
-        <InventoryView 
-            items={inventoryItems} 
-            setItems={setInventoryItems}
-            companyId={companyId} 
-        />
-    );
-};
-
 interface PartnerViewProps {
   company: Company;
   orders: Order[];
   products: Product[];
   updateOrderStatus: (orderId: string, status: Order['status']) => void;
   updateCompany: (data: Partial<Company>) => void;
-  onAddProduct: (product: Product) => void;
-  onUpdateProduct: (product: Product) => void; 
+  onAddProduct: (product: Product) => Promise<boolean>;
+  onUpdateProduct: (product: Product) => Promise<boolean>; 
   onDeleteProduct: (productId: string) => void;
   onLogout: () => void;
   chats: Record<string, ChatMessage[]>;
@@ -1194,6 +1182,17 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       pricingMode: 'default',
       groups: []
   });
+  // Estoque do produto em edição. A ref descarta respostas de um produto que já foi fechado.
+  const [stockForm, setStockForm] = useState<ProductStockForm>(blankStockForm('loading'));
+  const stockLoadRef = useRef(0);
+  const { availability: stockAvailability, refresh: refreshStock } = useStockAvailability(company.id, view === ViewState.MENU);
+  const openStockForm = useCallback(async (productId: string | null) => {
+      const request = ++stockLoadRef.current;
+      setStockForm(blankStockForm('loading'));
+      const form = await loadStockForm(company.id, productId);
+      if (request === stockLoadRef.current) setStockForm(form);
+  }, [company.id]);
+  useEffect(() => { if (view === ViewState.MENU) openStockForm(editingProductId); }, [view, editingProductId, openStockForm]);
   const [activeGroupIndex, setActiveGroupIndex] = useState<number | null>(null);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [productImagePreview, setProductImagePreview] = useState<string>('');
@@ -1216,8 +1215,6 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   const [isLoadingCourierWithdrawals, setIsLoadingCourierWithdrawals] = useState(false);
   const [processingCourierWithdrawalId, setProcessingCourierWithdrawalId] = useState<string | null>(null);
 
-  const [compositions, setCompositions] = useState<any[]>([]);
-  const [dashboardInventoryItems, setDashboardInventoryItems] = useState<any[]>([]);
   
     // --- INÍCIO: ESTADOS PARA TAXA DE BAIRRO ---
   const [newNeighborhood, setNewNeighborhood] = useState('');
@@ -1248,18 +1245,6 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       setLocalCompany({ ...localCompany, neighborhoodFees: currentList } as any);
   };
   // --- FIM: ESTADOS PARA TAXA DE BAIRRO ---
-
-  useEffect(() => {
-      const fetchDashboardData = async () => {
-          const [compRes, invRes] = await Promise.all([
-              supabase.from('compositions').select('*'),
-              supabase.from('inventory_items').select('*')
-          ]);
-          if (compRes.data) setCompositions(compRes.data);
-          if (invRes.data) setDashboardInventoryItems(invRes.data);
-      };
-      fetchDashboardData();
-  }, []);
 
   // Busca APENAS os entregadores vinculados a ESTE restaurante (companyId = company.id).
   // Antes buscava todos os entregadores da plataforma (`.eq('role','courier')` sem filtro
@@ -2223,6 +2208,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       setProductImagePreview('');
       setEditingProductId(null);
       setProductFormOpen(false);
+      openStockForm(null);
   };
 
   const handleSaveProduct = async () => {
@@ -2233,6 +2219,12 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       if (barcodeToSave) {
           const dup = products.find(p => String((p as any).barcode || '').trim() === barcodeToSave && p.id !== editingProductId);
           if (dup) { alert(`Este código de barras já está em uso pelo produto "${dup.name}".`); return; }
+      }
+
+      if (stockForm.status === 'loading') { alert("Aguarde o estoque terminar de carregar."); return; }
+      const stockReady = stockForm.status === 'ready';
+      if (stockReady) {
+          try { buildStockArgs(stockForm); } catch (e: any) { alert(e.message); return; }
       }
 
       setSavingProduct(true);
@@ -2258,13 +2250,17 @@ const PartnerView: React.FC<PartnerViewProps> = ({
     groups: newProduct.groups || [],
     ...((newProduct as any).barcode !== undefined ? { barcode: barcodeToSave || null } : {})
 } as Product;
-          if (editingProductId) {
-              onUpdateProduct(productData);
-              alert("Produto atualizado!");
-          } else {
-              onAddProduct(productData);
-              alert("Produto criado!");
+          const saved = editingProductId ? await onUpdateProduct(productData) : await onAddProduct(productData);
+          if (!saved) { alert("Não foi possível salvar o produto. Verifique a conexão e tente novamente."); return; }
+
+          let stockError = '';
+          if (stockReady) {
+              try { await saveStockForm(company.id, productData.id, productData.name, stockForm); }
+              catch (e: any) { stockError = e?.message || 'erro desconhecido'; }
+              refreshStock();
           }
+          alert((editingProductId ? "Produto atualizado!" : "Produto criado!")
+              + (stockError ? `\n\nMas o controle de estoque não foi salvo: ${stockError}` : ''));
 
           handleCancelEdit();
       } catch (e: any) {
@@ -3131,7 +3127,7 @@ delete updated.mapLink;
           
       {view === ViewState.INVENTORY && (
     <div className="space-y-6">
-        <InventoryModule companyId={company.id} />
+        <InventoryView companyId={company.id} products={products} />
     </div>
 )}
                 
@@ -3208,6 +3204,8 @@ delete updated.mapLink;
                                 <span className="text-sm font-bold text-gray-700">Disponível para venda</span>
                             </label>
 
+                            <ProductStockSection form={stockForm} onChange={setStockForm} />
+
                             {/* Complementos */}
                             <div className="bg-gray-50 rounded-xl p-3 border border-gray-200 space-y-3">
                                 <div className="flex justify-between items-center">
@@ -3274,25 +3272,7 @@ delete updated.mapLink;
                                                     <input className="flex-1 min-w-0 text-base lg:text-sm border rounded-lg px-3 py-2" placeholder="Opção (Ex: Calabresa)" value={opt.name} onChange={e => updateOption(idx, oIdx, 'name', e.target.value)} />
                                                     <input className="w-24 text-base lg:text-sm border rounded-lg px-3 py-2" placeholder="R$" type="number" inputMode="decimal" step="0.01" value={Number.isNaN(opt.price as any) ? '' : opt.price} onChange={e => updateOption(idx, oIdx, 'price', parseFloat(e.target.value))} />
                                                 </div>
-                                                <div className="flex justify-between items-center">
-                                                    <button
-                                                        onClick={() => {
-                                                            const compStr = prompt("Ficha Técnica: Digite o ID do insumo e a quantidade, separados por vírgula. \n\nExemplo para vincular 0.5kg de algo: \n0a1b2c3d-4e5f...,0.5");
-                                                            if (compStr) {
-                                                                const [invId, amount] = compStr.split(',');
-                                                                if (invId && amount) {
-                                                                    const g = [...(newProduct.groups || [])];
-                                                                    if (!(g[idx].options[oIdx] as any).compositions) (g[idx].options[oIdx] as any).compositions = [];
-                                                                    (g[idx].options[oIdx] as any).compositions.push({ inventoryItemId: invId.trim(), amount: parseFloat(amount) });
-                                                                    setNewProduct({...newProduct, groups: g});
-                                                                    alert("Insumo atrelado ao sabor com sucesso!");
-                                                                }
-                                                            }
-                                                        }}
-                                                        className="text-xs bg-red-100 text-red-700 px-3 py-2 rounded-lg font-bold hover:bg-red-200"
-                                                    >
-                                                        + Receita {((opt as any).compositions?.length || 0) > 0 ? `(${(opt as any).compositions?.length})` : ''}
-                                                    </button>
+                                                <div className="flex justify-end items-center">
                                                     <button
                                                         onClick={() => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], options: g[idx].options.filter((_, i) => i !== oIdx) }; setNewProduct({...newProduct, groups: g}); }}
                                                         className="text-xs text-gray-500 hover:text-red-600 px-2 py-2 flex items-center gap-1"
@@ -3309,6 +3289,9 @@ delete updated.mapLink;
 
                                 {(newProduct.groups?.length || 0) === 0 && (
                                     <p className="text-xs text-gray-400">Use grupos para sabores, adicionais, tamanhos etc. Sem grupos, o produto é vendido direto.</p>
+                                )}
+                                {(newProduct.groups?.length || 0) > 0 && (
+                                    <p className="text-xs text-gray-500">O que cada opção gasta do estoque fica em Estoque, na aba Fichas técnicas.</p>
                                 )}
                             </div>
 
@@ -3374,6 +3357,13 @@ delete updated.mapLink;
         <div className="flex flex-col gap-1">
             <span className="text-[10px] font-bold bg-gray-100 text-gray-600 px-2 py-0.5 rounded uppercase w-fit">{product.category}</span>
             <span className="font-bold text-base text-gray-900 whitespace-nowrap">R$ {product.price.toFixed(2)}</span>
+            {stockAvailability[product.id] && (
+                <span className={`text-xs font-bold ${stockAvailability[product.id].available > 0 ? 'text-gray-600' : 'text-red-600'}`}>
+                    {stockAvailability[product.id].available > 0
+                        ? (stockAvailability[product.id].mode === 'unit' ? `Estoque: ${formatQty(stockAvailability[product.id].available)}` : `Dá para fazer: ${formatQty(stockAvailability[product.id].available)}`)
+                        : 'Sem estoque'}
+                </span>
+            )}
         </div>
         
         <div className="flex gap-2 items-center">

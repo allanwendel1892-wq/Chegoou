@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Company, Product, Order, ChatMessage, Address, CreditCard as CreditCardType, ProductOption, User, Coupon } from '../types';
 import { Search, MapPin, Star, ShoppingBag, Plus, CreditCard, ChevronRight, Clock, CheckCircle, X, Bike, Store, Home, FileText, User as UserIcon, Wallet, MessageCircle, Send, ArrowLeft, Trash2, Loader2, Navigation, MousePointer2, Map as MapIcon, Pizza, Utensils, UtensilsCrossed, Fish, Coffee, Cake, ShoppingCart, Salad, DollarSign, QrCode, Copy, Timer, Settings, LogOut, Crosshair, AlertCircle, ClipboardCheck, ScanLine, XCircle, Ticket } from 'lucide-react';
+import QuantityStepper from './QuantityStepper';
+import { sellLimit, useStockAvailability } from '../services/stockService';
 
 declare global {
   interface Window {
@@ -97,6 +99,13 @@ const ClientView: React.FC<ClientViewProps> = ({
 
   const [customizingProduct, setCustomizingProduct] = useState<Product | null>(null);
   const [selections, setSelections] = useState<Record<string, ProductOption[]>>({});
+  const [customQty, setCustomQty] = useState(1);
+  const stockCompanyId = selectedCompany?.id || cart[0]?.product.companyId;
+  const { availability, refresh: refreshStock } = useStockAvailability(stockCompanyId);
+
+  /** Quantas unidades ainda cabem na sacola (Infinity quando a loja não limita). */
+  const stockLeft = (productId: string) =>
+    sellLimit(availability, productId) - cart.filter(i => i.product.id === productId).reduce((sum, i) => sum + i.quantity, 0);
   const [chatInput, setChatInput] = useState('');
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
@@ -281,6 +290,7 @@ const ClientView: React.FC<ClientViewProps> = ({
       setIsProcessingPayment(true);
       const success = await onPlaceOrder(cart, cart[0].product.companyId, finalTotal, deliveryMethod, serviceFeeValue, activeDeliveryFee, productTotal, paymentMethod, changeForValue, appliedCoupon?.code, discountAmount); 
       setIsProcessingPayment(false);
+      refreshStock();
       if (success) {
           setIsCartOpen(false); 
           setCart([]); 
@@ -294,12 +304,10 @@ const ClientView: React.FC<ClientViewProps> = ({
   };
 
   const openProductModal = (product: Product) => {
-    if (!product.groups || product.groups.length === 0) {
-        addToCart(product, product.price, []);
-    } else {
-        setCustomizingProduct(product);
-        setSelections({});
-    }
+    if (stockLeft(product.id) <= 0) { alert(`${product.name}: não há mais unidades disponíveis.`); return; }
+    setCustomizingProduct(product);
+    setSelections({});
+    setCustomQty(1);
   };
 
   // CÁLCULO PROPORCIONAL DE PREÇO (FRAÇÕES MODO PIZZARIA)
@@ -312,7 +320,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                         customizingProduct.name.toLowerCase().includes('pizza') || 
                         (customizingProduct.category && customizingProduct.category.toLowerCase().includes('pizza'));
 
-    customizingProduct.groups.forEach(group => {
+    (customizingProduct.groups || []).forEach(group => {
         const selected = selections[group.id] || [];
         if (selected.length === 0) return;
 
@@ -328,19 +336,26 @@ const ClientView: React.FC<ClientViewProps> = ({
     return total;
   }, [customizingProduct, selections]);
   
-  const addToCart = (product: Product, finalPrice: number, selectedOptions: any[]) => {
+  const addToCart = (product: Product, finalPrice: number, selectedOptions: any[], quantity: number) => {
     if (cart.length > 0 && cart[0].product.companyId !== product.companyId) {
         if (!window.confirm("Seu carrinho atual será limpo. Deseja continuar?")) return;
         setCart([]);
         setAppliedCoupon(null); 
     }
-    setCart(prev => [...prev, {product, quantity: 1, selectedOptions, finalPrice}]);
+    setCart(prev => {
+        // Mesmo produto sem opções: soma na linha que já existe
+        const index = selectedOptions.length === 0 ? prev.findIndex(i => i.product.id === product.id && !i.selectedOptions?.length) : -1;
+        if (index >= 0) return prev.map((i, idx) => idx === index ? { ...i, quantity: i.quantity + quantity } : i);
+        return [...prev, { product, quantity, selectedOptions, finalPrice }];
+    });
     setIsCartOpen(true); 
   };
 
+  const setCartQuantity = (index: number, quantity: number) =>
+    setCart(prev => prev.map((i, idx) => idx === index ? { ...i, quantity } : i));
+
   const removeFromCart = (index: number) => {
-    const newCart = [...cart];
-    if (newCart[index].quantity > 1) newCart[index].quantity--; else newCart.splice(index, 1);
+    const newCart = cart.filter((_, idx) => idx !== index);
     setCart(newCart);
     if (newCart.length === 0) setIsCartOpen(false);
   };
@@ -393,8 +408,8 @@ const ClientView: React.FC<ClientViewProps> = ({
                             <div key={cat}><h2 className="text-xl font-bold mb-4 text-gray-800">{cat}</h2>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     {products.filter(p => p.companyId === selectedCompany.id && p.category === cat).map(product => (
-                                        <div key={product.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-4 cursor-pointer hover:shadow-md transition-all active:scale-[0.99]" onClick={() => openProductModal(product)}>
-                                            <div className="flex-1"><h3 className="font-bold text-gray-800">{product.name}</h3><p className="text-xs text-gray-500 mt-1 line-clamp-2">{product.description}</p><div className="mt-2 font-medium text-brand">R$ {product.price.toFixed(2)}</div></div>
+                                        <div key={product.id} className={`bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-4 transition-all ${sellLimit(availability, product.id) > 0 ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : 'opacity-60'}`} onClick={() => openProductModal(product)}>
+                                            <div className="flex-1"><h3 className="font-bold text-gray-800">{product.name}</h3><p className="text-xs text-gray-500 mt-1 line-clamp-2">{product.description}</p><div className="mt-2 font-medium text-brand">R$ {product.price.toFixed(2)}{sellLimit(availability, product.id) <= 0 && <span className="ml-2 text-xs font-bold bg-gray-800 text-white px-2 py-0.5 rounded">Esgotado</span>}</div></div>
                                             {product.image && <img src={product.image} className="w-24 h-24 rounded-lg object-cover bg-gray-100" />}
                                         </div>
                                     ))}
@@ -779,9 +794,10 @@ const ClientView: React.FC<ClientViewProps> = ({
                             {cart.map((i, idx) => (
                                 <div key={idx} className="flex flex-col border-b py-3">
                                     <div className="flex justify-between">
-                                        <div className="font-medium text-gray-800">{i.quantity}x {i.product.name}</div>
+                                        <div className="font-medium text-gray-800">{i.product.name}</div>
                                         <div className="flex gap-3 items-center font-bold text-brand">
-                                            R$ {i.finalPrice.toFixed(2)} 
+                                            <QuantityStepper size="sm" value={i.quantity} onChange={q => setCartQuantity(idx, q)} max={i.quantity + Math.max(0, stockLeft(i.product.id))} />
+                                            <span className="whitespace-nowrap">R$ {(i.finalPrice * i.quantity).toFixed(2)}</span>
                                             <button onClick={() => removeFromCart(idx)} className="p-1 hover:bg-red-50 rounded-lg text-red-500 transition-colors">
                                                 <Trash2 className="w-4 h-4"/>
                                             </button>
@@ -879,7 +895,9 @@ const ClientView: React.FC<ClientViewProps> = ({
                    </div>
                    
                    <div className="p-4 overflow-y-auto flex-1">
-                       {customizingProduct.groups.map(g => (
+                       {customizingProduct.image && !customizingProduct.groups?.length && <img src={customizingProduct.image} alt={customizingProduct.name} className="w-full h-48 object-cover rounded-xl mb-4" />}
+                       {customizingProduct.description && <p className="text-sm text-gray-600 mb-4">{customizingProduct.description}</p>}
+                       {(customizingProduct.groups || []).map(g => (
                            <div key={g.id} className="mb-4">
                                <h3 className="font-bold text-gray-800 mb-2">{g.name}</h3>
                                <p className="text-xs text-gray-400 mb-2">
@@ -914,7 +932,8 @@ const ClientView: React.FC<ClientViewProps> = ({
                        ))}
                    </div>
                    
-                   <div className="p-4 border-t border-gray-100 bg-gray-50 shrink-0">
+                   <div className="p-4 border-t border-gray-100 bg-gray-50 shrink-0 flex items-center gap-3">
+                       <QuantityStepper value={customQty} onChange={setCustomQty} max={stockLeft(customizingProduct.id)} />
                        <button 
                            onClick={() => { 
                                if (customizingProduct && customizingProduct.groups) {
@@ -935,7 +954,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                                const flatOptions: any[] = []; 
                                let flavorsForTitle: string[] = [];
 
-                               customizingProduct!.groups.forEach(g => {
+                               (customizingProduct!.groups || []).forEach(g => {
                                    const selectedInGroup = selections[g.id] || [];
                                    const numFlavors = selectedInGroup.length;
 
@@ -965,13 +984,13 @@ const ClientView: React.FC<ClientViewProps> = ({
                                    modifiedProduct.name = `${customizingProduct!.name} (${flavorsForTitle.join(', ')})`;
                                }
 
-                               addToCart(modifiedProduct, currentPrice, flatOptions); 
+                               addToCart(modifiedProduct, currentPrice, flatOptions, customQty); 
                                setCustomizingProduct(null); 
                            }} 
-                           className="w-full bg-brand text-white font-bold py-3.5 rounded-xl shadow-lg shadow-red-200 hover:bg-brandHover transition-colors flex justify-between px-6 items-center"
+                           className="flex-1 bg-brand text-white font-bold py-3.5 rounded-xl shadow-lg shadow-red-200 hover:bg-brandHover transition-colors flex justify-between px-5 items-center"
                        >
                            <span>Adicionar</span>
-                           <span>R$ {currentPrice.toFixed(2)}</span>
+                           <span>R$ {(currentPrice * customQty).toFixed(2)}</span>
                        </button>
                    </div>
 

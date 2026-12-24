@@ -39,6 +39,7 @@ const ClientView = lazy(() => import('./components/ClientView'));
 // --- SERVIÇOS E UTILITÁRIOS ---
 import { supabase } from './services/supabaseClient';
 import { PaymentService } from './services/paymentService';
+import { fetchAvailability, normalizeName, sellLimit } from './services/stockService';
 import { 
     Loader2, 
     AlertCircle, 
@@ -104,106 +105,46 @@ const prepareProductPayload = (product: Product) => {
 };
 
 /**
- * Enriquece os produtos buscados com os ingredientes (ficha técnica),
- * lendo `compositions` + `inventory_items` e injetando o resultado
- * na propriedade `description` de cada `option` dentro de `groups`.
+ * Mostra os ingredientes da ficha técnica na descrição de cada opção/sabor
+ * do cardápio. Se o estoque não estiver configurado, devolve os produtos como vieram.
  */
 const enrichProductsWithIngredients = async (fetchedProducts: Product[]): Promise<Product[]> => {
     if (!fetchedProducts || fetchedProducts.length === 0) return fetchedProducts;
 
     try {
-        // Monta a lista de "reference_id" possíveis (id do produto base + id/nome
-        // de cada opção/sabor dentro dos grupos), apenas para os produtos que
-        // realmente estão em tela — evita baixar a ficha técnica inteira do banco.
-        const referenceIds = new Set<string>();
-        fetchedProducts.forEach((product) => {
-            referenceIds.add(String(product.id));
-            if (product.groups && Array.isArray(product.groups)) {
-                (product.groups as any[]).forEach((group) => {
-                    if (group.options && Array.isArray(group.options)) {
-                        group.options.forEach((option: any) => {
-                            if (option.id) referenceIds.add(String(option.id));
-                            if (option.name) referenceIds.add(String(option.name));
-                        });
-                    }
-                });
-            }
-        });
-        const referenceIdsArray = Array.from(referenceIds);
+        const companyIds = Array.from(new Set(fetchedProducts.map(p => String(p.companyId))));
+        const { data: recipes, error } = await supabase
+            .from('stock_recipes')
+            .select('company_id, product_id, option_key, inventory_item_id')
+            .eq('target', 'option')
+            .in('company_id', companyIds);
+        if (error) throw error;
+        if (!recipes || recipes.length === 0) return fetchedProducts;
 
-        if (referenceIdsArray.length === 0) return fetchedProducts;
+        const itemIds = Array.from(new Set(recipes.map((r: any) => r.inventory_item_id)));
+        const { data: items, error: itemsError } = await supabase.from('inventory_items').select('id, name').in('id', itemIds);
+        if (itemsError) throw itemsError;
+        const itemNames = new Map((items || []).map((i: any) => [String(i.id), i.name as string]));
 
-        // 1ª consulta: só as composições cujo reference_id pertence aos produtos em tela.
-        const { data: compositions, error: compositionsError } = await supabase
-            .from('compositions')
-            .select('*')
-            .in('reference_id', referenceIdsArray);
-
-        if (compositionsError) throw compositionsError;
-        if (!compositions || compositions.length === 0) return fetchedProducts;
-
-        // 2ª consulta: só os insumos de estoque realmente usados nessas composições.
-        const inventoryIds = Array.from(new Set(
-            compositions
-                .map((comp: any) => String(comp.inventory_item_id ?? comp.inventoryItemId ?? ''))
-                .filter(Boolean)
-        ));
-
-        const { data: inventoryItems, error: inventoryError } = inventoryIds.length > 0
-            ? await supabase.from('inventory_items').select('id, name').in('id', inventoryIds)
-            : { data: [] as any[], error: null };
-
-        if (inventoryError) throw inventoryError;
-        if (!compositions || !inventoryItems) return fetchedProducts;
-
-        // Mapa id -> name dos insumos
-        const inventoryMap = new Map<string, string>();
-        inventoryItems.forEach((item: any) => {
-            inventoryMap.set(String(item.id), item.name);
+        // Chave: loja + produto ('' = ficha que vale para todos) + opção
+        const ingredients = new Map<string, string[]>();
+        recipes.forEach((r: any) => {
+            const name = itemNames.get(String(r.inventory_item_id));
+            if (!name) return;
+            const key = `${r.company_id}|${r.product_id || ''}|${r.option_key}`;
+            ingredients.set(key, [...(ingredients.get(key) || []), name]);
         });
 
-        // Agrupa os nomes de ingredientes por reference_id (sabor/opção)
-        const ingredientsByReference = new Map<string, string[]>();
-        compositions.forEach((comp: any) => {
-            const referenceId = comp.reference_id;
-            const inventoryItemId = comp.inventory_item_id;
-            if (!referenceId || !inventoryItemId) return;
-
-            const ingredientName = inventoryMap.get(String(inventoryItemId));
-            if (!ingredientName) return;
-
-            const key = String(referenceId);
-            if (!ingredientsByReference.has(key)) {
-                ingredientsByReference.set(key, []);
-            }
-            ingredientsByReference.get(key)!.push(ingredientName);
-        });
-
-        // Mapeia os produtos, injetando os ingredientes em cada option
-        return fetchedProducts.map((product) => {
-            if (!product.groups || !Array.isArray(product.groups)) return product;
-
-            const updatedGroups = product.groups.map((group: any) => {
-                if (!group.options || !Array.isArray(group.options)) return group;
-
-                const updatedOptions = group.options.map((option: any) => {
-                    const ingredientsByName = option.name ? ingredientsByReference.get(String(option.name)) : undefined;
-                    const ingredientsById = option.id ? ingredientsByReference.get(String(option.id)) : undefined;
-                    const ingredients = ingredientsByName || ingredientsById;
-
-                    if (ingredients && ingredients.length > 0) {
-                        return {
-                            ...option,
-                            description: ingredients.join(', ')
-                        };
-                    }
-                    return option;
-                });
-
-                return { ...group, options: updatedOptions };
-            });
-
-            return { ...product, groups: updatedGroups };
+        return fetchedProducts.map(product => !Array.isArray(product.groups) ? product : {
+            ...product,
+            groups: product.groups.map(group => !Array.isArray(group.options) ? group : {
+                ...group,
+                options: group.options.map(option => {
+                    const optionKey = normalizeName(option.name);
+                    const names = ingredients.get(`${product.companyId}|${product.id}|${optionKey}`) || ingredients.get(`${product.companyId}||${optionKey}`);
+                    return names ? { ...option, description: names.join(', ') } : option;
+                })
+            })
         });
     } catch (error) {
         console.error("Erro ao enriquecer produtos com ingredientes:", error);
@@ -274,41 +215,6 @@ export const getDeviceLocation = async () => {
 // -----------------------------------------------------------------------------
 // COMPONENTE PRINCIPAL
 // -----------------------------------------------------------------------------
-
-// >>> MOTOR DE CÁLCULO DE ESTOQUE (FICHA TÉCNICA) <<<
-const processInventoryDeduction = async (orderItems: any[], dbCompositions: any[]) => {
-  const stockDeductions: Record<string, number> = {};
-
-  orderItems.forEach(item => {
-    // 1. Desconta insumos ligados DIRETAMENTE ao produto base
-    const baseCompositions = dbCompositions.filter(c => c.reference_id === item.productId);
-    baseCompositions.forEach(comp => {
-      const totalToDeduct = comp.amount_needed * item.quantity;
-      stockDeductions[comp.inventory_item_id] = (stockDeductions[comp.inventory_item_id] || 0) + totalToDeduct;
-    });
-
-    // 2. Desconta insumos ligados às OPÇÕES/SABORES (ex: Calabresa)
-    if (item.selectedOptions && item.selectedOptions.length > 0) {
-      // Conta quantos sabores a pizza tem para saber se é 1/2, 1/3, etc.
-      const fractions = item.selectedOptions.length;
-      const fractionMultiplier = 1 / fractions; 
-//Atenção, esse comentário foi colocado apenas para que o github aceite o commit, pois a edição foi minima, portanto deve ser ignorado
-      item.selectedOptions.forEach((option: any) => {
-        // Assume que o optionName ou ID da opção é a referência na ficha técnica
-        const referenceToSearch = option.id || option.name || option.optionName;
-        const optionCompositions = dbCompositions.filter(c => c.reference_id === referenceToSearch);
-        
-        optionCompositions.forEach(comp => {
-          const totalToDeduct = (comp.amount_needed * fractionMultiplier) * item.quantity;
-          stockDeductions[comp.inventory_item_id] = (stockDeductions[comp.inventory_item_id] || 0) + totalToDeduct;
-        });
-      });
-    }
-  });
-
-  return stockDeductions;
-};
-// >>> FIM DO MOTOR DE CÁLCULO <<<
 
 /**
  * Utilitário de Timeout para evitar bloqueio infinito
@@ -1440,6 +1346,22 @@ const App: React.FC = () => {
         return null;
     }
 
+    // Confere o estoque na hora de fechar (outro cliente pode ter levado o último)
+    const stock = await fetchAvailability(companyId).catch(() => ({}));
+    const requested = new Map<string, { name: string; quantity: number }>();
+    cartItems.forEach((i: any) => {
+        const id = String(i.product.id);
+        requested.set(id, { name: i.product.name, quantity: (requested.get(id)?.quantity || 0) + i.quantity });
+    });
+    const missing = Array.from(requested).filter(([id, r]) => r.quantity > sellLimit(stock, id));
+    if (missing.length > 0) {
+        alert("Estoque insuficiente:\n" + missing.map(([id, r]) => {
+            const left = sellLimit(stock, id);
+            return left > 0 ? `${r.name}: só temos ${left}` : `${r.name}: esgotado`;
+        }).join("\n") + "\n\nAjuste sua sacola e tente de novo.");
+        return null;
+    }
+
     const FIXED_SERVICE_FEE = isGuestCheckout ? 0 : 0.49; 
     
     let repasseValue = 0;
@@ -1651,43 +1573,10 @@ const App: React.FC = () => {
 
       let updateData: Partial<Order> = { status };
       
-      // Libera saldo para empresa se entregue e GATILHO DE ESTOQUE
+      // Libera saldo para empresa se entregue (a baixa de estoque é feita por gatilho no banco)
       if (status === 'delivered') {
           updateData.repasseStatus = 'blocked'; // Fica em carência
           updateData.repasseDate = new Date().toISOString();
-
-          // >>> INÍCIO DA BAIXA DE ESTOQUE AUTOMÁTICA <<<
-          try {
-              const orderToDeduct = orders.find(o => o.id === orderId);
-              if (orderToDeduct && orderToDeduct.items) {
-                  // Puxa as fichas técnicas do banco de dados
-                  const { data: compositions } = await supabase
-                      .from('compositions')
-                      .select('*')
-                      .eq('company_id', orderToDeduct.companyId);
-                  
-                  if (compositions) {
-                      // Roda a calculadora de estoque
-                      const deductions = await processInventoryDeduction(orderToDeduct.items, compositions);
-                      
-                      // Vai no banco e desconta o que foi usado
-                      for (const [inventoryId, amountToDeduct] of Object.entries(deductions)) {
-                          const { data: itemData } = await supabase.from('inventory_items')
-                              .select('current_stock').eq('id', inventoryId).single();
-                              
-                          if (itemData) {
-                              const newStock = Math.max(0, Number(itemData.current_stock) - Number(amountToDeduct));
-                              await supabase.from('inventory_items')
-                                  .update({ current_stock: newStock }).eq('id', inventoryId);
-                          }
-                      }
-                      console.log("Chegoou: Estoque atualizado com sucesso para o pedido", orderId);
-                  }
-              }
-          } catch (e) {
-              console.error("Chegoou: Erro ao abater estoque:", e);
-          }
-          // >>> FIM DA BAIXA DE ESTOQUE AUTOMÁTICA <<<
       }
 
       const previousOrder = ordersRef.current.find(o => o.id === orderId);
@@ -1793,24 +1682,28 @@ const App: React.FC = () => {
   /**
    * Criação de novo produto no cardápio
    */
-  const handleAddProduct = async (newProduct: Product) => {
+  const handleAddProduct = async (newProduct: Product): Promise<boolean> => {
       const payload = prepareProductPayload(newProduct);
       const { data, error } = await supabase.from('products').insert([payload]).select();
       if (!error && data) {
           setProducts([...products, data[0]]);
           showInAppNotification("Item Adicionado", "Produto salvo com sucesso.", "📦");
       }
+      if (error) console.error("Erro ao criar produto:", error);
+      return !error;
   };
 
   /**
    * Atualização de produto existente
    */
-  const handleUpdateProduct = async (updatedProduct: Product) => {
+  const handleUpdateProduct = async (updatedProduct: Product): Promise<boolean> => {
       const payload = prepareProductPayload(updatedProduct);
       const { error } = await supabase.from('products').update(payload).eq('id', updatedProduct.id);
       if (!error) {
           setProducts(prev => prev.map(p => p.id === updatedProduct.id ? updatedProduct : p));
       }
+      if (error) console.error("Erro ao atualizar produto:", error);
+      return !error;
   };
 
   /**

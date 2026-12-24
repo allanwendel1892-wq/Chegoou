@@ -1,7 +1,7 @@
 //Versão Atualizada com Validação Ativa no Supabase, Campo Discreto e Observação do Cliente
 
 import React, { useState, useMemo, useEffect } from 'react';
-import { Company, Produact, ProductOption, Coupon } from '../types';
+import { Company, Product, ProductOption, Coupon } from '../types';
 import {
     ShoppingBag, MapPin, Bike, Clock, ChevronRight, ChevronLeft,
     X, CheckCircle, Store, DollarSign, CreditCard, QrCode, Loader2, 
@@ -9,6 +9,8 @@ import {
     BookOpen, Menu, Check, Package, Ticket, Percent, Info
 } from 'lucide-react';
 import { supabase } from '../services/supabaseClient';
+import QuantityStepper from './QuantityStepper';
+import { sellLimit, useStockAvailability } from '../services/stockService';
 
 export interface ActiveOrder {
     id: string;
@@ -219,6 +221,12 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
     const [selectedCategory, setSelectedCategory] = useState<string>('Tudo');
     const [customizingProduct, setCustomizingProduct] = useState<Product | null>(null);
     const [selections, setSelections] = useState<Record<string, ProductOption[]>>({});
+    const [customQty, setCustomQty] = useState(1);
+    const { availability, refresh: refreshStock } = useStockAvailability(company.id);
+
+    /** Quantas unidades ainda cabem na sacola (Infinity quando a loja não limita). */
+    const stockLeft = (productId: string) =>
+        sellLimit(availability, productId) - cart.filter(i => i.product.id === productId).reduce((sum, i) => sum + i.quantity, 0);
 
     const categories = useMemo(() => ['Tudo', ...Array.from(new Set(products.map(p => p.category)))], [products]);
     const productTotal = useMemo(() => cart.reduce((acc, item) => acc + (item.finalPrice * item.quantity), 0), [cart]);
@@ -370,12 +378,10 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
     }, [isCartOpen]);
 
     const openProductModal = (product: Product) => {
-        if (!product.groups || product.groups.length === 0) {
-            addToCart(product, product.price, []);
-        } else {
-            setCustomizingProduct(product);
-            setSelections({});
-        }
+        if (stockLeft(product.id) <= 0) { alert(`${product.name}: não há mais unidades disponíveis.`); return; }
+        setCustomizingProduct(product);
+        setSelections({});
+        setCustomQty(1);
     };
 
     const currentPrice = useMemo(() => {
@@ -383,7 +389,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
         let total = customizingProduct.price;
         const isPizzaMode = customizingProduct.isPizza || customizingProduct.name.toLowerCase().includes('pizza');
 
-        customizingProduct.groups.forEach(group => {
+        (customizingProduct.groups || []).forEach(group => {
             const selected = selections[group.id] || [];
             if (selected.length === 0) return;
 
@@ -398,14 +404,21 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
         return total;
     }, [customizingProduct, selections]);
 
-    const addToCart = (product: Product, finalPrice: number, selectedOptions: any[]) => {
-        setCart(prev => [...prev, { product, quantity: 1, selectedOptions, finalPrice }]);
+    const addToCart = (product: Product, finalPrice: number, selectedOptions: any[], quantity: number) => {
+        setCart(prev => {
+            // Mesmo produto sem opções: soma na linha que já existe
+            const index = selectedOptions.length === 0 ? prev.findIndex(i => i.product.id === product.id && !i.selectedOptions?.length) : -1;
+            if (index >= 0) return prev.map((i, idx) => idx === index ? { ...i, quantity: i.quantity + quantity } : i);
+            return [...prev, { product, quantity, selectedOptions, finalPrice }];
+        });
         setIsCartOpen(true);
     };
 
+    const setCartQuantity = (index: number, quantity: number) =>
+        setCart(prev => prev.map((i, idx) => idx === index ? { ...i, quantity } : i));
+
     const removeFromCart = (index: number) => {
-        const newCart = [...cart];
-        if (newCart[index].quantity > 1) newCart[index].quantity--; else newCart.splice(index, 1);
+        const newCart = cart.filter((_, idx) => idx !== index);
         setCart(newCart);
         if (newCart.length === 0) setIsCartOpen(false);
     };
@@ -480,6 +493,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
         );
 
         setIsProcessing(false);
+        refreshStock();
 
         if (generatedOrderId) {
             const newActiveOrder: ActiveOrder = {
@@ -664,14 +678,17 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                         <div
                                             key={product.id}
                                             onClick={() => company.status === 'open' ? openProductModal(product) : alert("Restaurante fechado no momento.")}
-                                            className={`bg-white p-4 rounded-xl border border-gray-100 flex gap-4 transition-all ${company.status === 'open' ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : 'opacity-60 cursor-not-allowed'}`}
+                                            className={`bg-white p-4 rounded-xl border border-gray-100 flex gap-4 transition-all ${company.status === 'open' && sellLimit(availability, product.id) > 0 ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : 'opacity-60 cursor-not-allowed'}`}
                                         >
                                             <div className="flex-1 flex flex-col justify-between">
                                                 <div>
                                                     <h3 className="font-bold text-gray-900">{product.name}</h3>
                                                     <p className="text-xs text-gray-500 mt-1 line-clamp-2">{product.description}</p>
                                                 </div>
-                                                <div className="mt-2 font-bold text-red-600">R$ {product.price.toFixed(2)}</div>
+                                                <div className="mt-2 flex items-center gap-2">
+                                                    <span className="font-bold text-red-600">R$ {product.price.toFixed(2)}</span>
+                                                    {sellLimit(availability, product.id) <= 0 && <span className="text-xs font-bold bg-gray-800 text-white px-2 py-0.5 rounded">Esgotado</span>}
+                                                </div>
                                             </div>
                                             {product.image && <img src={product.image} className="w-24 h-24 rounded-lg object-cover bg-gray-100 shrink-0" alt={product.name} />}
                                         </div>
@@ -708,7 +725,9 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                             <button onClick={() => setCustomizingProduct(null)} className="p-2 bg-gray-100 rounded-full hover:bg-gray-200 shrink-0"><X className="w-5 h-5" /></button>
                         </div>
                         <div className="p-4 overflow-y-auto flex-1 bg-gray-50">
-                            {customizingProduct.groups.map(g => (
+                            {customizingProduct.image && !customizingProduct.groups?.length && <img src={customizingProduct.image} alt={customizingProduct.name} className="w-full h-48 object-cover rounded-xl mb-4" />}
+                            {customizingProduct.description && <p className="text-sm text-gray-600 mb-4">{customizingProduct.description}</p>}
+                            {(customizingProduct.groups || []).map(g => (
                                 <div key={g.id} className="mb-6 bg-white p-4 rounded-xl border border-gray-100">
                                     <div className="mb-3">
                                         <h3 className="font-bold text-gray-800">{g.name}</h3>
@@ -748,10 +767,11 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                 </div>
                             ))}
                         </div>
-                        <div className="p-4 border-t border-gray-100 bg-white shrink-0">
+                        <div className="p-4 border-t border-gray-100 bg-white shrink-0 flex items-center gap-3">
+                            <QuantityStepper value={customQty} onChange={setCustomQty} max={stockLeft(customizingProduct.id)} />
                             <button
                                 onClick={() => {
-                                    for (const group of customizingProduct.groups) {
+                                    for (const group of customizingProduct.groups || []) {
                                         if ((selections[group.id] || []).length < group.min) {
                                             alert(`Escolha pelo menos ${group.min} opção(ões) em "${group.name}".`);
                                             return;
@@ -759,7 +779,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                     }
                                     const isPizzaMode = customizingProduct.isPizza || customizingProduct.name.toLowerCase().includes('pizza');
                                     const flatOptions: any[] = [];
-                                    customizingProduct.groups.forEach(g => {
+                                    (customizingProduct.groups || []).forEach(g => {
                                         const selectedInGroup = selections[g.id] || [];
                                         selectedInGroup.forEach(o => {
                                             let finalOptionName = o.name;
@@ -772,13 +792,13 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                             flatOptions.push({ groupName: g.name, optionName: finalOptionName, price: finalOptionPrice });
                                         });
                                     });
-                                    addToCart(customizingProduct, currentPrice, flatOptions);
+                                    addToCart(customizingProduct, currentPrice, flatOptions, customQty);
                                     setCustomizingProduct(null);
                                 }}
-                                className="w-full bg-red-600 text-white font-bold py-3.5 rounded-xl shadow-lg hover:bg-red-700 flex justify-between px-6"
+                                className="flex-1 bg-red-600 text-white font-bold py-3.5 rounded-xl shadow-lg hover:bg-red-700 flex justify-between px-5"
                             >
-                                <span>Adicionar à Sacola</span>
-                                <span>R$ {currentPrice.toFixed(2)}</span>
+                                <span>Adicionar</span>
+                                <span>R$ {(currentPrice * customQty).toFixed(2)}</span>
                             </button>
                         </div>
                     </div>
@@ -823,7 +843,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                         {cart.map((i, idx) => (
                                             <div key={idx} className="flex justify-between items-start border-b border-gray-50 pb-4 mb-4 last:border-0 last:pb-0 last:mb-0">
                                                 <div className="flex-1 pr-4">
-                                                    <div className="font-bold text-gray-800 text-sm">{i.quantity}x {i.product.name}</div>
+                                                    <div className="font-bold text-gray-800 text-sm">{i.product.name}</div>
                                                     {i.selectedOptions && i.selectedOptions.length > 0 && !i.product.name.includes('1/') && (
                                                         <div className="text-[11px] text-gray-500 mt-1 leading-relaxed">
                                                             {i.selectedOptions.map(o => `+ ${o.optionName}`).join(', ')}
@@ -832,6 +852,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                                                 </div>
                                                 <div className="flex flex-col items-end gap-2 shrink-0">
                                                     <span className="font-bold text-red-600 text-sm">R$ {(i.finalPrice * i.quantity).toFixed(2)}</span>
+                                                    <QuantityStepper size="sm" value={i.quantity} onChange={q => setCartQuantity(idx, q)} max={i.quantity + Math.max(0, stockLeft(i.product.id))} />
                                                     <button onClick={() => removeFromCart(idx)} className="text-xs font-bold text-red-600 bg-red-50 hover:bg-red-100 px-3 py-1.5 rounded-lg transition-colors border border-red-100">
                                                         Remover
                                                     </button>

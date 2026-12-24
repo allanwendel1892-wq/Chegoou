@@ -5,7 +5,8 @@ import {
     Settings2, Loader2, Receipt, Banknote, CreditCard, QrCode, CheckCircle, RefreshCw
 } from 'lucide-react';
 import { supabase } from '../services/supabaseClient';
-import { ProductOptionsModal, processGroupedOptions, findProductByScan, beep, useBarcodeScanner, useToast, Toast, DINE_IN_LABEL } from './posUtils';
+import { ProductOptionsModal, processGroupedOptions, findProductByScan, beep, useBarcodeScanner, useToast, Toast, StockTag, DINE_IN_LABEL } from './posUtils';
+import { useStockAvailability } from '../services/stockService';
 
 /**
  * SALÃO: mesas, comandas e consumo.
@@ -62,7 +63,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
     const [search, setSearch] = useState('');
     const [category, setCategory] = useState('Todos');
     const [optionsProduct, setOptionsProduct] = useState<Product | null>(null);
-    const pendingQtyRef = useRef(1);
+    const { availability, refresh: refreshStock } = useStockAvailability(company.id);
     const { toast, showToast } = useToast();
     const [consumoOpen, setConsumoOpen] = useState(false);
     const [, forceTick] = useState(0);
@@ -183,6 +184,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                 showToast('ok', `${product.name} • ${q}x`);
                 const { error } = await supabase.from('salon_tab_items').update({ quantity: q }).eq('id', existing.id);
                 if (error) { alert('Erro ao atualizar item: ' + error.message); load(); }
+                refreshStock();
                 return;
             }
         }
@@ -194,6 +196,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         showToast('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name} adicionado`);
         const { error } = await supabase.from('salon_tab_items').insert([row]);
         if (error) { alert('Erro ao lançar item: ' + error.message); load(); }
+        refreshStock();
     };
 
     const changeQty = async (item: SalonItem, delta: number) => {
@@ -209,11 +212,11 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         setItems(prev => prev.filter(i => i.id !== item.id));
         const { error } = await supabase.from('salon_tab_items').delete().eq('id', item.id);
         if (error) { alert('Erro ao remover item: ' + error.message); load(); }
+        refreshStock();
     };
 
     const handleProductClick = (product: Product) => {
         if (!product.isAvailable) return;
-        pendingQtyRef.current = 1;
         if (product.groups && product.groups.length > 0) setOptionsProduct(product);
         else addItem(product, [], 1);
     };
@@ -224,7 +227,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         if (!product) { beep(false); showToast('error', `Código não encontrado: ${rawCode}`); return; }
         if (!product.isAvailable) { beep(false); showToast('error', `${product.name} está indisponível`); return; }
         beep(true);
-        if (product.groups && product.groups.length > 0) { pendingQtyRef.current = 1; setOptionsProduct(product); return; }
+        if (product.groups && product.groups.length > 0) { setOptionsProduct(product); return; }
         addItem(product, [], 1); // cai direto no consumo da mesa
     };
 
@@ -451,7 +454,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                                     <div className="p-3">
                                         <h3 className="font-bold text-gray-800 text-xs sm:text-sm line-clamp-2 leading-tight min-h-[2rem]">{p.name}</h3>
                                         <div className="mt-2 flex justify-between items-center">
-                                            <span className="font-black text-gray-900 text-sm">{money(p.price)}</span>
+                                            <span><span className="font-black text-gray-900 text-sm">{money(p.price)}</span><StockTag stock={availability[p.id]} /></span>
                                             <span className="w-7 h-7 rounded-full bg-red-50 text-red-600 flex items-center justify-center"><Plus className="w-4 h-4" /></span>
                                         </div>
                                     </div>
@@ -489,7 +492,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                     <ProductOptionsModal
                         product={optionsProduct}
                         onClose={() => setOptionsProduct(null)}
-                        onConfirm={opts => { const q = pendingQtyRef.current; pendingQtyRef.current = 1; addItem(optionsProduct, opts, q); setOptionsProduct(null); }}
+                        onConfirm={(opts, qty) => { addItem(optionsProduct, opts, qty); setOptionsProduct(null); }}
                     />
                 )}
 

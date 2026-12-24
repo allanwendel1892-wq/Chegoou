@@ -1,9 +1,11 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { Product, Company, Order, ProductOption } from '../types';
-import { Search, ShoppingCart, Plus, Minus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet, Utensils } from 'lucide-react';
+import { Search, ShoppingCart, Plus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet, Utensils } from 'lucide-react';
 import CashRegisterView from './CashRegisterView';
 import SalonView from './SalonView';
-import { findProductByScan, beep, useBarcodeScanner, useToast, Toast, DINE_IN_LABEL } from './posUtils';
+import { findProductByScan, beep, useBarcodeScanner, useToast, Toast, StockTag, DINE_IN_LABEL } from './posUtils';
+import QuantityStepper from './QuantityStepper';
+import { useStockAvailability } from '../services/stockService';
 
 interface POSViewProps {
     products: Product[];
@@ -39,7 +41,8 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     const [currentOptions, setCurrentOptions] = useState<any[]>([]);
 
     // --- BIPAGEM automática (leitor USB/Bluetooth, sem campo na tela) ---
-    const pendingQtyRef = useRef(1);
+    const [optionsQty, setOptionsQty] = useState(1);
+    const { availability } = useStockAvailability(company.id);
     const { toast, showToast } = useToast();
     const idCounter = useRef(0);
     const newItemId = () => `${Date.now()}-${++idCounter.current}-${Math.random().toString(36).slice(2, 6)}`;
@@ -98,8 +101,8 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
     };
 
     const handleProductClick = (product: Product) => {
-        pendingQtyRef.current = 1;
         if (product.groups && product.groups.length > 0) {
+            setOptionsQty(1);
             setSelectedProduct(product);
             setCurrentOptions([]);
         } else {
@@ -107,9 +110,11 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         }
     };
 
-    const addToCart = (product: Product, options: any[], qty?: number) => {
-        const quantity = Math.max(1, qty ?? pendingQtyRef.current);
-        pendingQtyRef.current = 1;
+    const addToCart = (product: Product, options: any[], quantity = 1) => {
+        // No balcão o estoque só avisa: o produto está na mão de quem vende
+        const stock = availability[product.id];
+        const inCart = cart.filter(i => i.product.id === product.id).reduce((sum, i) => sum + i.quantity, 0);
+        if (stock && inCart + quantity > stock.available) showToast('error', `${product.name}: estoque registrado é ${stock.available}`);
         const { optionsTotal, formattedOptions } = processGroupedOptions(options);
         const finalPrice = product.price + optionsTotal;
 
@@ -145,26 +150,21 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
         beep(true);
         if (product.groups && product.groups.length > 0) {
             // Produto com complementos: abre a escolha de opções
-            pendingQtyRef.current = 1;
+            setOptionsQty(1);
             setSelectedProduct(product);
             setCurrentOptions([]);
             return;
         }
         addToCart(product, [], 1);
-        showToast('ok', `${product.name}  •  R$ ${product.price.toFixed(2)}`);
+        const stock = availability[product.id];
+        const inCart = cart.filter(i => i.product.id === product.id).reduce((sum, i) => sum + i.quantity, 0);
+        if (!stock || inCart + 1 <= stock.available) showToast('ok', `${product.name}  •  R$ ${product.price.toFixed(2)}`);
     };
 
     useBarcodeScanner(handleScan, activeTab === 'pdv' && !selectedProduct && !isMobileCartOpen);
 
-    const updateQuantity = (id: string, delta: number) => {
-        setCart(prev => prev.map(item => {
-            if (item.id === id) {
-                const newQ = Math.max(1, item.quantity + delta);
-                return { ...item, quantity: newQ };
-            }
-            return item;
-        }));
-    };
+    const setQuantity = (id: string, quantity: number) =>
+        setCart(prev => prev.map(item => (item.id === id ? { ...item, quantity } : item)));
 
     const removeFromCart = (id: string) => {
         setCart(prev => prev.filter(item => item.id !== id));
@@ -344,7 +344,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 <div className="p-3 flex-1 flex flex-col justify-between">
                                     <h3 className="font-bold text-gray-800 text-xs sm:text-sm line-clamp-2 leading-tight">{product.name}</h3>
                                     <div className="mt-2 flex justify-between items-center">
-                                        <span className="font-black text-gray-900 text-sm sm:text-base">R$ {product.price.toFixed(2)}</span>
+                                        <span><span className="font-black text-gray-900 text-sm sm:text-base">R$ {product.price.toFixed(2)}</span><StockTag stock={availability[product.id]} /></span>
                                         <div className="w-6 h-6 rounded-full bg-red-50 text-red-600 flex items-center justify-center"><Plus className="w-4 h-4"/></div>
                                     </div>
                                 </div>
@@ -385,11 +385,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 
                                 <div className="flex justify-between items-center mt-2">
                                     <span className="font-bold text-red-600 text-sm">R$ {(item.finalPrice * item.quantity).toFixed(2)}</span>
-                                    <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg p-1">
-                                        <button onClick={() => updateQuantity(item.id, -1)} className="p-1 hover:bg-white rounded"><Minus className="w-3 h-3" /></button>
-                                        <span className="text-xs font-bold w-4 text-center">{item.quantity}</span>
-                                        <button onClick={() => updateQuantity(item.id, 1)} className="p-1 hover:bg-white rounded"><Plus className="w-3 h-3" /></button>
-                                    </div>
+                                    <QuantityStepper size="sm" value={item.quantity} onChange={q => setQuantity(item.id, q)} />
                                 </div>
                             </div>
                         ))
@@ -511,11 +507,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                                 )}
                                 <div className="flex justify-between items-center mt-2">
                                     <span className="font-bold text-red-600 text-sm">R$ {(item.finalPrice * item.quantity).toFixed(2)}</span>
-                                    <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg p-1">
-                                        <button onClick={() => updateQuantity(item.id, -1)} className="p-1 hover:bg-white rounded"><Minus className="w-3 h-3" /></button>
-                                        <span className="text-xs font-bold w-4 text-center">{item.quantity}</span>
-                                        <button onClick={() => updateQuantity(item.id, 1)} className="p-1 hover:bg-white rounded"><Plus className="w-3 h-3" /></button>
-                                    </div>
+                                    <QuantityStepper size="sm" value={item.quantity} onChange={q => setQuantity(item.id, q)} />
                                 </div>
                             </div>
                         ))}
@@ -661,13 +653,14 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                             ))}
                         </div>
 
-                        <div className="p-4 bg-white border-t border-gray-200 shadow-[0_-10px_20px_rgba(0,0,0,0.05)] pb-safe shrink-0">
+                        <div className="p-4 bg-white border-t border-gray-200 shadow-[0_-10px_20px_rgba(0,0,0,0.05)] pb-safe shrink-0 flex items-center gap-3">
+                            <QuantityStepper value={optionsQty} onChange={setOptionsQty} />
                             <button 
-                                onClick={() => addToCart(selectedProduct, currentOptions)}
-                                className="w-full bg-red-600 text-white font-bold py-4 rounded-xl flex justify-between items-center px-6 hover:bg-red-700 active:scale-95 transition-all shadow-lg shadow-red-200"
+                                onClick={() => addToCart(selectedProduct, currentOptions, optionsQty)}
+                                className="flex-1 bg-red-600 text-white font-bold py-4 rounded-xl flex justify-between items-center px-6 hover:bg-red-700 active:scale-95 transition-all shadow-lg shadow-red-200"
                             >
-                                <span>Adicionar Item</span>
-                                <span>R$ {getModalCurrentPrice().toFixed(2)}</span>
+                                <span>Adicionar</span>
+                                <span>R$ {(getModalCurrentPrice() * optionsQty).toFixed(2)}</span>
                             </button>
                         </div>
                     </div>

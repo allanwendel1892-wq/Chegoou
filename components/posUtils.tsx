@@ -1,5 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Camera, CheckCircle, AlertCircle } from 'lucide-react';
+import QuantityStepper from './QuantityStepper';
+import { Availability, formatQty } from '../services/stockService';
 
 /**
  * Utilitários compartilhados entre o PDV (POSView) e o Salão (SalonView).
@@ -52,6 +54,13 @@ export const beep = (ok: boolean) => {
     } catch { /* áudio indisponível */ }
 };
 
+/** Saldo do produto nos cards do PDV e das mesas. Não aparece para quem não controla estoque. */
+export const StockTag: React.FC<{ stock?: Availability }> = ({ stock }) => !stock ? null : (
+    <span className={`block mt-1 text-[11px] font-bold ${stock.available > 0 ? 'text-gray-500' : 'text-red-600'}`}>
+        {stock.available > 0 ? (stock.mode === 'recipe' ? `Dá para fazer ${formatQty(stock.available)}` : `${formatQty(stock.available)} em estoque`) : 'Sem estoque'}
+    </span>
+);
+
 // ---------------------------------------------------------------------------
 // OPÇÕES / COMPLEMENTOS (mesma regra de preço do PDV: grupos "dividePrice")
 // ---------------------------------------------------------------------------
@@ -98,12 +107,13 @@ export const processGroupedOptions = (options: any[]) => {
 
 interface ProductOptionsModalProps {
     product: any;
-    onConfirm: (options: any[]) => void;
+    onConfirm: (options: any[], quantity: number) => void;
     onClose: () => void;
 }
 
 export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ product, onConfirm, onClose }) => {
     const [current, setCurrent] = useState<any[]>([]);
+    const [quantity, setQuantity] = useState(1);
 
     const price = useMemo(() => {
         const { optionsTotal } = processGroupedOptions(current);
@@ -142,7 +152,7 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                 return;
             }
         }
-        onConfirm(current);
+        onConfirm(current, quantity);
     };
 
     return (
@@ -189,10 +199,11 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                     ))}
                 </div>
 
-                <div className="p-4 bg-white border-t border-gray-200 shrink-0">
-                    <button onClick={confirm} className="w-full bg-red-600 text-white font-bold py-4 rounded-xl flex justify-between items-center px-6 hover:bg-red-700 active:scale-95 transition-all shadow-lg shadow-red-200">
-                        <span>Adicionar Item</span>
-                        <span>R$ {price.toFixed(2)}</span>
+                <div className="p-4 bg-white border-t border-gray-200 shrink-0 flex items-center gap-3">
+                    <QuantityStepper value={quantity} onChange={setQuantity} />
+                    <button onClick={confirm} className="flex-1 bg-red-600 text-white font-bold py-4 rounded-xl flex justify-between items-center px-6 hover:bg-red-700 active:scale-95 transition-all shadow-lg shadow-red-200">
+                        <span>Adicionar</span>
+                        <span>R$ {(price * quantity).toFixed(2)}</span>
                     </button>
                 </div>
             </div>
