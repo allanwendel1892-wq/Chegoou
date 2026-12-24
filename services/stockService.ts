@@ -85,6 +85,37 @@ export const toBaseAmount = (amount: number, lineUnit: string, itemUnit: string)
     return sub && lineUnit === sub.label ? amount * sub.factor : amount;
 };
 
+// Quantos g (peso) ou ml (volume) há em 1 unidade
+const WEIGHT: Record<string, number> = { KG: 1000, GR: 1 };
+const VOLUME: Record<string, number> = { LT: 1000, L: 1000 };
+
+export interface UnitChange {
+    /** Fator direto (ex: KG para GR). Nulo quando é preciso perguntar. */
+    factor: number | null;
+    /** Pergunta ao usuário e a unidade da resposta. */
+    question?: string;
+    answerUnit?: string;
+    toFactor?: (answer: number) => number;
+}
+
+/** Como converter de uma unidade para outra. O fator é quantas unidades novas há em 1 antiga. */
+export const unitChange = (from: string, to: string): UnitChange => {
+    const a = from.toUpperCase(), b = to.toUpperCase();
+    if (WEIGHT[a] && WEIGHT[b]) return { factor: WEIGHT[a] / WEIGHT[b] };
+    if (VOLUME[a] && VOLUME[b]) return { factor: 1 };
+    // Um lado é contado (unidade, ou litro quando o outro é peso) e o outro é medido em g ou ml
+    const measured = WEIGHT[a] || WEIGHT[b] ? WEIGHT : VOLUME;
+    const answerUnit = measured === WEIGHT ? 'g' : 'ml';
+    const counted = measured[a] ? b : a;
+    if (!measured[a] && !measured[b]) {
+        return { factor: null, question: `1 ${from} equivale a quantos ${to}?`, answerUnit: to, toFactor: n => n };
+    }
+    const question = measured === WEIGHT
+        ? `Quanto pesa 1 ${VOLUME[counted] ? 'litro' : 'unidade'}?`
+        : 'Quantos ml tem 1 unidade?';
+    return { factor: null, question, answerUnit, toFactor: n => (measured[b] ? n / measured[b] : measured[a] / n) };
+};
+
 /** Do banco para a tela: 0,15 KG vira "150 g". */
 export const toRecipeLine = (itemId: string, amount: number, itemUnit: string): RecipeLine => {
     const sub = SUB_UNITS[(itemUnit || '').toUpperCase()];
@@ -178,6 +209,9 @@ export const retryStockErrors = (companyId: string) => call<number>('stock_retry
 
 export const moveStock = (companyId: string, itemId: string, type: MoveType, qty: number, note?: string, unitCost?: number | null) =>
     call<number>('stock_move', { p_company: companyId, p_item: itemId, p_type: type, p_qty: qty, p_note: note || null, p_unit_cost: unitCost ?? null });
+
+export const changeItemUnit = (companyId: string, itemId: string, from: string, to: string, factor: number) =>
+    call<void>('stock_change_unit', { p_company: companyId, p_item: itemId, p_from: from, p_to: to, p_factor: factor });
 
 export const saveOptionRecipe = (companyId: string, optionName: string, productId: string | null, lines: { item: string; amount: number }[]) =>
     call<void>('stock_save_recipe', { p_company: companyId, p_target: 'option', p_product_id: productId, p_option_name: optionName, p_lines: lines });

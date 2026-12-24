@@ -6,7 +6,7 @@ import ProductStockSection, { RecipeLinesEditor } from './ProductStockSection';
 import {
     InventoryItem, MoveType, ProductStockForm, RecipeLine, StockMode, StockMovement, StockRecipe, blankStockForm, buildStockArgs, emptyLine,
     fetchInventoryItems, fetchMovements, fetchRecipes, fetchStockErrorCount, formatQty, linesToPayload, loadStockForm, moveStock,
-    normalizeName, parseDecimal, recipeCost, retryStockErrors, saveOptionRecipe, saveStockForm, optionNames, optionSource as findSource, ownRecipe, toRecipeLine,
+    normalizeName, parseDecimal, recipeCost, changeItemUnit, unitChange, retryStockErrors, saveOptionRecipe, saveStockForm, optionNames, optionSource as findSource, ownRecipe, toRecipeLine,
 } from '../services/stockService';
 
 /**
@@ -51,7 +51,7 @@ const MODE_LABEL: Record<StockMode, { text: string; cls: string }> = {
 const FIELD = 'w-full px-4 py-3 rounded-xl border border-gray-200 focus:ring-2 focus:ring-red-500 outline-none';
 const LABEL = 'block text-sm font-bold text-gray-700 mb-1';
 const PRIMARY = 'bg-red-600 text-white px-6 py-3 rounded-xl font-bold flex items-center justify-center gap-2 hover:bg-red-700 transition-colors disabled:opacity-50';
-const BLANK_ITEM = { name: '', category: 'Ingredientes', unit: 'KG', stock: '', min: '', cost: '' };
+const BLANK_ITEM = { name: '', category: 'Ingredientes', unit: 'KG', stock: '', min: '', cost: '', keepNumbers: false, unitAnswer: '' };
 
 const Modal: React.FC<{ title: string; onClose: () => void; onSave: () => void; saveLabel: string; busy: boolean; children: React.ReactNode }> = ({ title, onClose, onSave, saveLabel, busy, children }) => (
     <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-center justify-center p-4">
@@ -193,8 +193,15 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
     }).join(', ');
 
     // ------------------------------------------------------------------ itens
+    const editedItem = itemForm?.id ? items.find(i => i.id === itemForm.id) : undefined;
+    const soldByUnit = !!editedItem && Object.values(unitItems).includes(editedItem.id);
+    const converting = !!editedItem && !!itemForm && itemForm.unit !== editedItem.unit && recipes.some(r => r.inventory_item_id === editedItem.id);
+    const conversion = converting ? unitChange(editedItem!.unit, itemForm!.unit) : null;
+    const unitAnswer = parseDecimal(itemForm?.unitAnswer);
+    const unitFactor = !conversion ? null : itemForm!.keepNumbers ? 1 : conversion.factor ?? (unitAnswer && unitAnswer > 0 ? conversion.toFactor!(unitAnswer) : null);
+
     const openItem = (item?: InventoryItem) => setItemForm(item
-        ? { id: item.id, name: item.name, category: item.category, unit: item.unit, stock: '', min: String(item.minStock).replace('.', ','), cost: String(item.costPrice).replace('.', ',') }
+        ? { ...BLANK_ITEM, id: item.id, name: item.name, category: item.category, unit: item.unit, stock: '', min: String(item.minStock).replace('.', ','), cost: String(item.costPrice).replace('.', ',') }
         : { ...BLANK_ITEM });
 
     const saveItem = () => {
@@ -205,6 +212,16 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
         if (Object.values(values).some(v => v === null || v < 0)) { alert('Confira os números: use apenas valores positivos.'); return; }
 
         const fields = { name, category: itemForm.category, unit: itemForm.unit, min_stock: values.min, cost_price: values.cost };
+        // Troca de unidade em item já usado: o banco converte saldo, mínimo, custo, fichas e histórico juntos
+        if (converting && editedItem) {
+            if (!unitFactor) { alert(`Responda: ${conversion!.question}`); return; }
+            run(async () => {
+                await changeItemUnit(companyId, editedItem.id, editedItem.unit, itemForm.unit, unitFactor);
+                const { error } = await supabase.from('inventory_items').update({ name, category: itemForm.category }).eq('id', editedItem.id).eq('company_id', companyId);
+                if (error) throw new Error(error.message);
+            }, () => setItemForm(null));
+            return;
+        }
         run(async () => {
             if (itemForm.id) {
                 const { error } = await supabase.from('inventory_items').update(fields).eq('id', itemForm.id).eq('company_id', companyId);
@@ -415,7 +432,6 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
         { id: 'movimentos', label: 'Movimentações', Icon: History },
         { id: 'checklist', label: 'Lista de compras', Icon: ListChecks },
     ];
-    const itemUsed = !!itemForm?.id && (recipes.some(r => r.inventory_item_id === itemForm.id) || Object.values(unitItems).includes(itemForm.id));
 
     const searchBox = (placeholder: string) => (
         <div className="relative flex-1">
@@ -738,18 +754,44 @@ const InventoryView: React.FC<InventoryViewProps> = ({ companyId, products }) =>
                         </div>
                         <div>
                             <label className={LABEL}>Unidade</label>
-                            <select value={itemForm.unit} disabled={itemUsed} onChange={e => setItemForm({ ...itemForm, unit: e.target.value })} className={`${FIELD} disabled:bg-gray-100`}>
+                            <select value={itemForm.unit} disabled={soldByUnit} onChange={e => setItemForm({ ...itemForm, unit: e.target.value, unitAnswer: '', keepNumbers: false })} className={`${FIELD} disabled:bg-gray-100`}>
                                 {Array.from(new Map([['KG', 'Quilo (KG)'], ['LT', 'Litro (LT)'], ['UN', 'Unidade (UN)'], ['GR', 'Grama (GR)'], ...(['KG', 'LT', 'UN', 'GR'].includes(itemForm.unit) ? [] : [[itemForm.unit, itemForm.unit]])] as [string, string][])).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
                             </select>
                         </div>
                     </div>
-                    {itemUsed && <p className="text-xs text-gray-500">A unidade não pode mudar porque este item já é usado em fichas técnicas.</p>}
-                    <div className={`grid gap-4 ${itemForm.id ? 'grid-cols-2' : 'grid-cols-3'}`}>
+                    {soldByUnit && <p className="text-xs text-gray-500">A unidade não pode mudar porque um produto do cardápio vende este item por quantidade.</p>}
+                    {converting && editedItem && conversion && (
+                        <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3 text-sm">
+                            <p className="font-bold text-gray-900">Este item já está em fichas técnicas. O que fazer com os números?</p>
+                            <label className="flex items-start gap-2 cursor-pointer"><input type="radio" name="unitMode" checked={!itemForm.keepNumbers} onChange={() => setItemForm({ ...itemForm, keepNumbers: false })} className="mt-1 accent-red-600" /><span><strong>Converter</strong> de {editedItem.unit} para {itemForm.unit}</span></label>
+                            <label className="flex items-start gap-2 cursor-pointer"><input type="radio" name="unitMode" checked={itemForm.keepNumbers} onChange={() => setItemForm({ ...itemForm, keepNumbers: true })} className="mt-1 accent-red-600" /><span><strong>Manter os números</strong>, a unidade estava errada</span></label>
+                            {!itemForm.keepNumbers && conversion.factor === null && (
+                                <div>
+                                    <label className={LABEL}>{conversion.question} ({conversion.answerUnit})</label>
+                                    <input inputMode="decimal" value={itemForm.unitAnswer} onChange={e => setItemForm({ ...itemForm, unitAnswer: e.target.value })} className={`${FIELD} bg-white`} placeholder="Ex: 170" />
+                                </div>
+                            )}
+                            {unitFactor && (
+                                <ul className="space-y-1 text-gray-700">
+                                    <li>Saldo: {formatQty(editedItem.currentStock)} {editedItem.unit} → <strong>{formatQty(editedItem.currentStock * unitFactor)} {itemForm.unit}</strong></li>
+                                    <li>Mínimo: {formatQty(editedItem.minStock)} {editedItem.unit} → <strong>{formatQty(editedItem.minStock * unitFactor)} {itemForm.unit}</strong></li>
+                                    <li>Custo: R$ {editedItem.costPrice.toFixed(2)} → <strong>R$ {(editedItem.costPrice / unitFactor).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} por {itemForm.unit}</strong></li>
+                                    {recipes.filter(r => r.inventory_item_id === editedItem.id).slice(0, 5).map(r => {
+                                        const before = toRecipeLine(editedItem.id, r.amount, editedItem.unit);
+                                        const after = toRecipeLine(editedItem.id, r.amount * unitFactor, itemForm.unit);
+                                        return <li key={r.id}>{r.option_name || products.find(p => p.id === r.product_id)?.name || 'Ficha'}: {before.amount} {before.unit} → <strong>{after.amount} {after.unit}</strong></li>;
+                                    })}
+                                    {recipes.filter(r => r.inventory_item_id === editedItem.id).length > 5 && <li className="text-gray-500">e mais {recipes.filter(r => r.inventory_item_id === editedItem.id).length - 5} fichas</li>}
+                                </ul>
+                            )}
+                        </div>
+                    )}
+                    {!converting && <div className={`grid gap-4 ${itemForm.id ? 'grid-cols-2' : 'grid-cols-3'}`}>
                         {!itemForm.id && <div><label className={LABEL}>Saldo inicial</label><input inputMode="decimal" value={itemForm.stock} onChange={e => setItemForm({ ...itemForm, stock: e.target.value })} className={FIELD} placeholder="0" /></div>}
                         <div><label className={LABEL}>Mínimo</label><input inputMode="decimal" value={itemForm.min} onChange={e => setItemForm({ ...itemForm, min: e.target.value })} className={FIELD} placeholder="0" /></div>
                         <div><label className={LABEL}>Custo (R$)</label><input inputMode="decimal" value={itemForm.cost} onChange={e => setItemForm({ ...itemForm, cost: e.target.value })} className={FIELD} placeholder="0,00" /></div>
-                    </div>
-                    {itemForm.id && <p className="text-sm text-gray-500">Para mudar o saldo, use Entrada, Perda ou Contagem na lista.</p>}
+                    </div>}
+                    {itemForm.id && !converting && <p className="text-sm text-gray-500">Para mudar o saldo, use Entrada, Perda ou Contagem na lista.</p>}
                 </Modal>
             )}
 
