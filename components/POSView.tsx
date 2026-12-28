@@ -1,16 +1,19 @@
 import React, { useState, useMemo, useRef } from 'react';
 import { Product, Company, Order, ProductOption } from '../types';
-import { Search, ShoppingCart, Plus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Wallet, Utensils } from 'lucide-react';
-import CashRegisterView from './CashRegisterView';
+import { Search, ShoppingCart, Plus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Utensils } from 'lucide-react';
 import SalonView from './SalonView';
 import { findProductByScan, beep, useBarcodeScanner, useToast, Toast, StockTag, DINE_IN_LABEL } from './posUtils';
 import QuantityStepper from './QuantityStepper';
+import { SalonRound } from '../services/salonService';
 import { useStockAvailability } from '../services/stockService';
 
 interface POSViewProps {
     products: Product[];
     company: Company;
     onPlaceOrder: (order: any) => void;
+    rounds: SalonRound[];
+    missingSql: boolean;
+    onRoundsChanged: () => void;
 }
 
 interface CartItem {
@@ -22,8 +25,8 @@ interface CartItem {
     displayName: string;
 }
 
-const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) => {
-    const [activeTab, setActiveTab] = useState<'pdv' | 'caixa' | 'salao'>('pdv');
+const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, rounds, missingSql, onRoundsChanged }) => {
+    const [activeTab, setActiveTab] = useState<'pdv' | 'salao'>('pdv');
 
     const [cart, setCart] = useState<CartItem[]>([]);
     const [searchQuery, setSearchQuery] = useState('');
@@ -277,12 +280,6 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
                     <ShoppingCart className="w-4 h-4" /> PDV
                 </button>
                 <button
-                    onClick={() => setActiveTab('caixa')}
-                    className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${activeTab === 'caixa' ? 'bg-gray-900 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
-                >
-                    <Wallet className="w-4 h-4" /> Caixa
-                </button>
-                <button
                     onClick={() => setActiveTab('salao')}
                     className={`px-4 py-2 rounded-xl text-sm font-bold flex items-center gap-2 transition-all ${activeTab === 'salao' ? 'bg-gray-900 text-white shadow-md' : 'bg-gray-100 text-gray-600 hover:bg-gray-200'}`}
                 >
@@ -292,10 +289,8 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder }) =>
 
             <Toast toast={toast} />
 
-            {activeTab === 'caixa' ? (
-                <CashRegisterView company={company} />
-            ) : activeTab === 'salao' ? (
-                <SalonView company={company} products={products} />
+            {activeTab === 'salao' ? (
+                <SalonView company={company} products={products} rounds={rounds} missingSql={missingSql} onRoundsChanged={onRoundsChanged} />
             ) : (
         <div className="flex flex-col md:flex-row flex-1 min-h-0 bg-gray-100 relative overflow-hidden">
             

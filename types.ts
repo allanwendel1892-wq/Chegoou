@@ -222,6 +222,7 @@ export enum ViewState {
   SETTINGS = 'settings',
   FINANCE = 'finance',
   COUPONS = 'coupons',
+  CASHIER = 'cashier', // Caixa (tela própria, com senha)
   POS = 'pos', // Módulo de Lançamento de Pedido (Balcão/PDV)
   HISTORY = 'history', // Histórico de Pedidos
 }

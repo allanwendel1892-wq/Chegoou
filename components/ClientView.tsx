@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Company, Product, Order, ChatMessage, Address, CreditCard as CreditCardType, ProductOption, User, Coupon } from '../types';
 import { Search, MapPin, Star, ShoppingBag, Plus, CreditCard, ChevronRight, Clock, CheckCircle, X, Bike, Store, Home, FileText, User as UserIcon, Wallet, MessageCircle, Send, ArrowLeft, Trash2, Loader2, Navigation, MousePointer2, Map as MapIcon, Pizza, Utensils, UtensilsCrossed, Fish, Coffee, Cake, ShoppingCart, Salad, DollarSign, QrCode, Copy, Timer, Settings, LogOut, Crosshair, AlertCircle, ClipboardCheck, ScanLine, XCircle, Ticket } from 'lucide-react';
+import { prepTimeLabel, prepTimeMinutes } from '../services/salonService';
 import QuantityStepper from './QuantityStepper';
 import { optionLeft, sellLimit, unitsLeft, useStockAvailability } from '../services/stockService';
 
@@ -400,7 +401,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                              <div><h1 className="text-2xl font-bold text-gray-900">{selectedCompany.name}</h1><p className="text-sm text-gray-500">{selectedCompany.category}</p></div>
                          </div>
                          <div className="flex gap-4 text-sm text-gray-600 border-t border-gray-100 pt-4 mt-2">
-                             <div className="flex items-center gap-1"><Clock className="w-4 h-4 text-brand"/> 30-45 min</div>
+                             {prepTimeLabel(selectedCompany) && <div className="flex items-center gap-1"><Clock className="w-4 h-4 text-brand"/> {prepTimeLabel(selectedCompany)}</div>}
                              <div className="flex items-center gap-1"><Bike className="w-4 h-4 text-brand"/> {feeDisplay===0?'Grátis':`R$ ${feeDisplay.toFixed(2)}`}</div>
                              <div className="flex items-center gap-1"><MapPin className="w-4 h-4 text-brand"/> {selectedCompany.address?.neighborhood}</div>
                          </div>
@@ -453,7 +454,7 @@ const ClientView: React.FC<ClientViewProps> = ({
                                 <div className="relative"><img src={c.logo} className="w-24 h-24 rounded-xl object-cover bg-gray-100 group-hover:scale-105 transition-transform duration-500"/>{c.deliveryFeeCalc === 0 && <span className="absolute -bottom-2 left-1/2 -translate-x-1/2 bg-green-600 text-white text-[9px] font-bold px-2 py-0.5 rounded-full shadow-sm whitespace-nowrap">GRÁTIS</span>}</div>
                                 <div className="flex-1 flex flex-col justify-between py-1">
                                     <div><div className="flex justify-between items-start"><h3 className="font-bold text-gray-900 text-lg group-hover:text-brand transition-colors">{c.name}</h3><div className="flex items-center gap-1 bg-yellow-50 px-1.5 py-0.5 rounded text-xs font-bold text-yellow-700"><Star className="w-3 h-3 fill-yellow-500 text-yellow-500" /> 4.8</div></div><div className="text-xs text-gray-500 mt-1 flex items-center gap-2"><span className="font-medium">{c.category}</span><span className="w-1 h-1 rounded-full bg-gray-300"></span><span>{c.distanceCalc.toFixed(1)} km</span></div></div>
-                                    <div className="flex items-center gap-4 mt-2 text-xs"><div className="flex items-center gap-1 text-gray-500"><Clock className="w-3 h-3" /> 30-45 min</div><div className={`font-bold ${c.deliveryFeeCalc === 0 ? 'text-green-600' : 'text-gray-500'}`}>{c.deliveryFeeCalc === 0 ? 'Entrega Grátis' : `R$ ${c.deliveryFeeCalc.toFixed(2)}`}</div></div>
+                                    <div className="flex items-center gap-4 mt-2 text-xs">{prepTimeLabel(c) && <div className="flex items-center gap-1 text-gray-500"><Clock className="w-3 h-3" /> {prepTimeLabel(c)}</div>}<div className={`font-bold ${c.deliveryFeeCalc === 0 ? 'text-green-600' : 'text-gray-500'}`}>{c.deliveryFeeCalc === 0 ? 'Entrega Grátis' : `R$ ${c.deliveryFeeCalc.toFixed(2)}`}</div></div>
                                 </div>
                             </div>
                         ))}
@@ -484,7 +485,7 @@ const ClientView: React.FC<ClientViewProps> = ({
             ) : (
                 <div className="p-4 space-y-4">
                     {myOrders.map(order => {
-                        const estimateTime = new Date(new Date(order.timestamp).getTime() + 45*60000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
+                        const estimateTime = new Date(new Date(order.timestamp).getTime() + prepTimeMinutes(companies.find(c => c.id === order.companyId))*60000).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'});
 
                         return (
                             <div key={order.id} className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 transition-all hover:shadow-md">

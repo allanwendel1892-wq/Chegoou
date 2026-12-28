@@ -2,28 +2,30 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Product, Company } from '../types';
 import {
     Plus, Minus, Trash2, X, Search, Users, Clock, ArrowLeft, ArrowRightLeft, ChevronUp,
-    Settings2, Loader2, Receipt, Banknote, CreditCard, QrCode, CheckCircle, RefreshCw
+    Settings2, Loader2, Receipt, Banknote, CreditCard, QrCode, CheckCircle, RefreshCw, Printer, Send, DoorOpen, Link2, Check, ExternalLink
 } from 'lucide-react';
 import { supabase } from '../services/supabaseClient';
 import { ProductOptionsModal, processGroupedOptions, findProductByScan, beep, useBarcodeScanner, useToast, Toast, StockTag, DINE_IN_LABEL } from './posUtils';
 import { useStockAvailability } from '../services/stockService';
+import { ROUND_LABEL, SalonRound, billHtml, isMissingSql, money, newId, removeTabItem, round2, useRoundDraft } from '../services/salonService';
+import { printOnCashier } from '../services/printService';
 
 /**
  * SALÃO: mesas, comandas e consumo.
  *
- * Tabelas usadas (ver migrations_chegoou_novas_funcoes.sql):
- *  - salon_tables      : mesas do restaurante
- *  - salon_tabs        : comanda aberta/fechada de uma mesa
- *  - salon_tab_items   : itens lançados na comanda (1 linha por item, sem corrida entre garçons)
+ * A comanda (salon_tabs) fica aberta do início ao fim. Cada "Enviar para a cozinha" cria uma
+ * rodada (salon_rounds), que vira um cartão no Kanban, e os itens entram na mesma conta (salon_tab_items).
  *
- * Ao FECHAR a conta, é criado um pedido em `orders` (origin = 'salon', status = 'delivered'),
- * então faturamento, histórico e caixa passam a enxergar a venda sem mudar nada neles.
- * Esses pedidos NÃO aparecem no Kanban de delivery.
+ * Ao FECHAR a conta, é criado um pedido em `orders` (origin = 'salon', status = 'delivered'), usado por
+ * faturamento, histórico e caixa. As rodadas nunca entram no faturamento, para não contar a venda duas vezes.
  */
 
 interface SalonViewProps {
     company: Company;
     products: Product[];
+    rounds: SalonRound[];
+    missingSql: boolean;
+    onRoundsChanged: () => void;
 }
 
 interface SalonTable { id: string; companyId: string; number: number; label?: string | null; }
@@ -33,17 +35,17 @@ interface SalonTab {
 }
 interface SalonItem {
     id: string; tabId: string; companyId: string; productId: string; productName: string;
-    quantity: number; price: number; selectedOptions: any[]; note?: string | null; createdAt: string;
+    quantity: number; price: number; selectedOptions: any[]; note?: string | null; createdAt: string; roundId?: string | null;
 }
 
-const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-const money = (n: number) => `R$ ${n.toFixed(2)}`;
-const round2 = (n: number) => Math.round(n * 100) / 100;
+const ROUND_COLOR: Record<string, string> = {
+    pending: 'bg-orange-100 text-orange-800', preparing: 'bg-blue-100 text-blue-800', ready: 'bg-green-600 text-white', delivered: 'bg-gray-200 text-gray-600',
+};
 
 const minutesSince = (iso: string) => Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000));
 const fmtElapsed = (m: number) => (m >= 60 ? `${Math.floor(m / 60)}h${String(m % 60).padStart(2, '0')}` : `${m} min`);
 
-const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
+const SalonView: React.FC<SalonViewProps> = ({ company, products, rounds, missingSql, onRoundsChanged }) => {
     const [tables, setTables] = useState<SalonTable[]>([]);
     const [tabs, setTabs] = useState<SalonTab[]>([]);
     const [items, setItems] = useState<SalonItem[]>([]);
@@ -67,6 +69,8 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
     const { toast, showToast } = useToast();
     const [consumoOpen, setConsumoOpen] = useState(false);
     const [, forceTick] = useState(0);
+    const [copiedTable, setCopiedTable] = useState<string | null>(null);
+    const draft = useRoundDraft(selectedTabId ? `@Salon:draft:${selectedTabId}` : null);
 
     // ------------------------------------------------------------------ dados
     const load = useCallback(async () => {
@@ -104,6 +108,9 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         return () => { clearInterval(poll); clearInterval(tick); };
     }, [load]);
 
+    // Rodada nova ou alterada (ex: feita no tablet) atualiza a conta na hora
+    useEffect(() => { load(); }, [rounds, load]);
+
     const itemsByTab = useMemo(() => {
         const map: Record<string, SalonItem[]> = {};
         items.forEach(i => { (map[i.tabId] = map[i.tabId] || []).push(i); });
@@ -132,7 +139,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         if (qty <= 0) return;
         setBusy(true);
         const start = (tables.reduce((m, t) => Math.max(m, t.number), 0)) + 1;
-        const rows = Array.from({ length: qty }, (_, i) => ({ id: uid('mesa'), companyId: company.id, number: start + i, label: null }));
+        const rows = Array.from({ length: qty }, (_, i) => ({ id: newId('mesa'), companyId: company.id, number: start + i, label: null }));
         const { error } = await supabase.from('salon_tables').insert(rows);
         setBusy(false);
         if (error) { alert('Erro ao criar mesas: ' + error.message); return; }
@@ -152,13 +159,29 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         await supabase.from('salon_tables').update({ label: label.trim() || null }).eq('id', t.id);
     };
 
+    const tableLink = (t: SalonTable) => `${window.location.origin}/mesa/${encodeURIComponent(company.id)}/${encodeURIComponent(t.id)}`;
+    const copyTableLink = async (t: SalonTable) => {
+        try {
+            await navigator.clipboard.writeText(tableLink(t));
+            setCopiedTable(t.id);
+            setTimeout(() => setCopiedTable(null), 2000);
+        } catch { window.prompt('Copie o link da mesa:', tableLink(t)); }
+    };
+
     // ------------------------------------------------------------------ comanda
     const handleOpenTab = async () => {
         if (!openingTable) return;
         if (tabByTable[openingTable.id]) { setOpeningTable(null); return; }
         setBusy(true);
+        // O cliente pode ter aberto a comanda pelo tablet neste instante
+        const { data: already } = await supabase.from('salon_tabs').select('id').eq('tableId', openingTable.id).eq('status', 'open').limit(1);
+        if (already && already.length > 0) {
+            await load();
+            setBusy(false); setOpeningTable(null); setSelectedTabId(already[0].id);
+            return;
+        }
         const tab: SalonTab = {
-            id: uid('tab'), companyId: company.id, tableId: openingTable.id, tableNumber: openingTable.number,
+            id: newId('tab'), companyId: company.id, tableId: openingTable.id, tableNumber: openingTable.number,
             status: 'open', customerName: openName.trim() || null, guests: openGuests ? Number(openGuests) : null,
             openedAt: new Date().toISOString(), closedAt: null, orderId: null,
         };
@@ -170,48 +193,60 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         setSelectedTabId(tab.id);
     };
 
-    const addItem = async (product: Product, options: any[], qty = 1) => {
+    /** Entra no pedido que está sendo montado; só vai para a cozinha e para a conta ao enviar. */
+    const addItem = (product: Product, options: any[], qty = 1, note = '') => {
         if (!selectedTab) return;
         const { optionsTotal, formattedOptions } = processGroupedOptions(options);
-        const price = round2((product.price || 0) + optionsTotal);
+        draft.add({ productId: product.id, productName: product.name, quantity: qty, price: round2((product.price || 0) + optionsTotal), selectedOptions: formattedOptions, note: note || null });
+        showToast('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name} no pedido`);
+    };
 
-        // itens sem complemento se agrupam na mesma linha
-        if (formattedOptions.length === 0) {
-            const existing = selectedItems.find(i => i.productId === product.id && (!i.selectedOptions || i.selectedOptions.length === 0) && !i.note);
-            if (existing) {
-                const q = existing.quantity + qty;
-                setItems(prev => prev.map(i => i.id === existing.id ? { ...i, quantity: q } : i));
-                showToast('ok', `${product.name} • ${q}x`);
-                const { error } = await supabase.from('salon_tab_items').update({ quantity: q }).eq('id', existing.id);
-                if (error) { alert('Erro ao atualizar item: ' + error.message); load(); }
-                refreshStock();
-                return;
-            }
+    const repeatItem = (item: SalonItem) => {
+        draft.add({ productId: item.productId, productName: item.productName, quantity: 1, price: item.price, selectedOptions: item.selectedOptions || [], note: item.note || null });
+        showToast('ok', `${item.productName} no pedido`);
+    };
+
+    const handleSendRound = async () => {
+        if (!selectedTab || draft.items.length === 0 || busy) return;
+        setBusy(true);
+        try {
+            await draft.send({ companyId: company.id, tableId: selectedTab.tableId, tabId: selectedTab.id, source: 'waiter' });
+            showToast('ok', 'Pedido enviado para a cozinha');
+        } catch (e: any) {
+            if (isMissingSql(e)) await saveWithoutKitchen(selectedTab);
+            else alert(e?.code ? 'O pedido NÃO foi enviado: ' + e.message : 'A internet falhou e não consegui confirmar o envio. Toque em enviar de novo: o pedido não será duplicado.');
         }
-        const row: SalonItem = {
-            id: uid('si'), tabId: selectedTab.id, companyId: company.id, productId: product.id, productName: product.name,
-            quantity: qty, price, selectedOptions: formattedOptions, note: null, createdAt: new Date().toISOString(),
-        };
-        setItems(prev => [...prev, row]);
-        showToast('ok', `${qty > 1 ? qty + 'x ' : ''}${product.name} adicionado`);
-        const { error } = await supabase.from('salon_tab_items').insert([row]);
-        if (error) { alert('Erro ao lançar item: ' + error.message); load(); }
+        await load();
+        onRoundsChanged();
         refreshStock();
+        setBusy(false);
     };
 
-    const changeQty = async (item: SalonItem, delta: number) => {
-        const q = item.quantity + delta;
-        if (q <= 0) return removeItem(item, true);
-        setItems(prev => prev.map(i => i.id === item.id ? { ...i, quantity: q } : i));
-        const { error } = await supabase.from('salon_tab_items').update({ quantity: q }).eq('id', item.id);
-        if (error) { alert('Erro ao atualizar item: ' + error.message); load(); }
+    /** Enquanto o SQL do salão não for executado: lança na conta como antes, avisando que a cozinha não recebeu. */
+    const saveWithoutKitchen = async (tab: SalonTab) => {
+        const rows = draft.items.map(i => ({
+            id: newId('si'), tabId: tab.id, companyId: company.id, productId: i.productId, productName: i.productName,
+            quantity: i.quantity, price: i.price, selectedOptions: i.selectedOptions, note: i.note || null, createdAt: new Date().toISOString(),
+        }));
+        const { error } = await supabase.from('salon_tab_items').insert(rows);
+        if (error) { alert('Erro ao lançar os itens: ' + error.message); return; }
+        draft.clear();
+        alert('Os itens entraram na conta, mas a cozinha NÃO recebeu. Falta executar o SQL do salão no banco. Avise a cozinha.');
     };
 
-    const removeItem = async (item: SalonItem, skipConfirm = false) => {
-        if (!skipConfirm && !window.confirm(`Remover "${item.productName}" da comanda?`)) return;
-        setItems(prev => prev.filter(i => i.id !== item.id));
-        const { error } = await supabase.from('salon_tab_items').delete().eq('id', item.id);
-        if (error) { alert('Erro ao remover item: ' + error.message); load(); }
+    const removeItem = async (item: SalonItem, qty: number) => {
+        const sent = item.roundId ? ' A cozinha será atualizada.' : '';
+        if (!window.confirm(`Tirar ${qty}x "${item.productName}" da conta?${sent}`)) return;
+        try {
+            await removeTabItem(company.id, item.id, qty);
+        } catch (e: any) {
+            const table = supabase.from('salon_tab_items');
+            const { error } = !isMissingSql(e) ? { error: e }
+                : qty >= item.quantity ? await table.delete().eq('id', item.id) : await table.update({ quantity: item.quantity - qty }).eq('id', item.id);
+            if (error) alert('Erro ao remover item: ' + error.message);
+        }
+        await load();
+        onRoundsChanged();
         refreshStock();
     };
 
@@ -231,12 +266,22 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         addItem(product, [], 1); // cai direto no consumo da mesa
     };
 
-    const handleCancelTab = async () => {
+    /** Cliente foi embora sem consumir: libera a mesa sem registrar venda. */
+    const handleReleaseTable = async () => {
         if (!selectedTab) return;
-        if (selectedItems.length > 0) { alert('A comanda tem itens. Remova-os para cancelar, ou feche a conta.'); return; }
-        if (!window.confirm('Cancelar a comanda vazia desta mesa?')) return;
+        const { data, error: readError } = await supabase.from('salon_tab_items').select('id').eq('tabId', selectedTab.id).limit(1);
+        if (readError) { alert('Erro: ' + readError.message); return; }
+        if (data && data.length > 0) {
+            await load();
+            alert('Esta mesa já tem consumo lançado. Se o cliente desistiu, remova os itens; se consumiu, feche a conta.');
+            return;
+        }
+        const extra = draft.items.length > 0 ? ' O pedido que ainda não foi enviado será descartado.' : '';
+        if (!window.confirm(`Liberar a mesa ${selectedTab.tableNumber} sem consumo?${extra}`)) return;
         const { error } = await supabase.from('salon_tabs').update({ status: 'closed', closedAt: new Date().toISOString() }).eq('id', selectedTab.id);
         if (error) { alert('Erro: ' + error.message); return; }
+        draft.clear();
+        setConsumoOpen(false);
         setSelectedTabId(null);
         await load();
     };
@@ -248,6 +293,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         if (error) { alert('Erro ao transferir: ' + error.message); return; }
         setTransferring(false);
         await load();
+        onRoundsChanged();
     };
 
     // ------------------------------------------------------------------ fechamento
@@ -267,7 +313,16 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
     const grandTotal = Math.max(0, round2(selectedSubtotal + serviceFee - discountValue));
     const people = Number(splitCount) || selectedTab?.guests || 0;
 
+    const handlePrintBill = () => {
+        if (!selectedTab || selectedItems.length === 0) return;
+        printOnCashier(billHtml({
+            companyName: company.name, tableNumber: selectedTab.tableNumber, customerName: selectedTab.customerName, openedAt: selectedTab.openedAt,
+            items: selectedItems, subtotal: selectedSubtotal, servicePct, serviceFee, discount: discountValue, total: grandTotal, people,
+        }));
+    };
+
     const openCloseModal = () => {
+        if (draft.items.length > 0) { alert('Há itens que ainda não foram enviados para a cozinha. Envie ou remova antes de fechar a conta.'); return; }
         setConsumoOpen(false);
         setDiscount(''); setReceivedAmount(''); setSplitCount(selectedTab?.guests || ''); setPayMethod('card');
         setClosing(true);
@@ -282,6 +337,15 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         try { localStorage.setItem('@Salon:serviceOn', serviceOn ? '1' : '0'); localStorage.setItem('@Salon:servicePct', String(servicePct)); } catch { /* ignora */ }
 
         setBusy(true);
+        // Confere se entrou pedido (outro garçom ou tablet) depois que a conta foi aberta na tela
+        const fresh = await supabase.from('salon_tab_items').select('*').eq('tabId', selectedTab.id);
+        const signature = (list: SalonItem[]) => list.map(i => `${i.id}:${i.quantity}`).sort().join();
+        if (fresh.error || signature((fresh.data || []) as SalonItem[]) !== signature(selectedItems)) {
+            await load();
+            setBusy(false);
+            alert(fresh.error ? 'Não consegui conferir a conta: ' + fresh.error.message : 'A conta mudou agora há pouco. Confira o novo total e confirme de novo.');
+            return;
+        }
         const orderId = `ord-salon-${selectedTab.id}`; // determinístico: refazer o fechamento não duplica a venda
         const label = `Mesa ${selectedTab.tableNumber}${selectedTab.customerName ? ` - ${selectedTab.customerName}` : ''}`;
         const order: any = {
@@ -331,6 +395,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
             return;
         }
         setClosing(false);
+        setDiscount('');
         setSelectedTabId(null);
         await load();
     };
@@ -351,6 +416,11 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
     // ----------------------- tela da comanda (mesa selecionada)
     if (selectedTab) {
         const itemCount = selectedItems.reduce((a, i) => a + i.quantity, 0);
+        // Itens agrupados por rodada, a mais nova primeiro. Lançamentos antigos não têm rodada.
+        const itemGroups = Array.from(new Set(selectedItems.map(i => i.roundId || ''))).map(key => ({
+            key: key || 'antigos', round: rounds.find(r => r.id === key), items: selectedItems.filter(i => (i.roundId || '') === key),
+        })).sort((a, b) => (b.round?.number || 0) - (a.round?.number || 0));
+        const unfinished = rounds.some(r => r.tabId === selectedTab.id && (r.status === 'pending' || r.status === 'preparing'));
 
         const consumptionHeader = (onClose?: () => void) => (
             <div className="p-4 border-b border-gray-100 flex items-center justify-between shrink-0">
@@ -366,26 +436,57 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
         const consumptionBody = (
             <>
                 <div className="flex-1 overflow-y-auto p-4 space-y-3 bg-gray-50 min-h-[120px]">
-                    {selectedItems.length === 0 ? (
-                        <p className="text-center text-gray-400 mt-8 text-sm">Nenhum item lançado.</p>
-                    ) : selectedItems.map(i => (
-                        <div key={i.id} className="bg-white p-3 rounded-xl border border-gray-100 shadow-sm">
-                            <div className="flex justify-between items-start gap-2">
-                                <span className="font-bold text-gray-800 text-sm leading-tight">{i.productName}</span>
-                                <button onClick={() => removeItem(i)} className="text-red-400 hover:text-red-600 p-1"><Trash2 className="w-4 h-4" /></button>
-                            </div>
-                            {i.selectedOptions?.length > 0 && (
-                                <p className="text-[11px] text-gray-500 mt-1 leading-tight">{i.selectedOptions.map((o: any) => `+ ${o.name || o.optionName}`).join(', ')}</p>
-                            )}
-                            <div className="flex justify-between items-center mt-2">
-                                <span className="font-bold text-red-600 text-sm">{money(i.price * i.quantity)}</span>
-                                <div className="flex items-center gap-3 bg-gray-50 border border-gray-200 rounded-lg p-1">
-                                    <button onClick={() => changeQty(i, -1)} className="p-2 hover:bg-white rounded"><Minus className="w-4 h-4" /></button>
-                                    <span className="text-sm font-bold w-5 text-center">{i.quantity}</span>
-                                    <button onClick={() => changeQty(i, 1)} className="p-2 hover:bg-white rounded"><Plus className="w-4 h-4" /></button>
+                    {draft.items.length > 0 && (
+                        <section className="bg-white rounded-xl border-2 border-red-300 p-3 space-y-3">
+                            <h4 className="text-sm font-black text-red-700">Novo pedido (ainda não enviado)</h4>
+                            {draft.items.map(i => (
+                                <div key={i.key} className="flex items-start justify-between gap-3">
+                                    <div className="min-w-0">
+                                        <p className="font-bold text-gray-800 text-sm leading-tight">{i.productName}</p>
+                                        {i.selectedOptions.length > 0 && <p className="text-xs text-gray-500 mt-0.5">{i.selectedOptions.map((o: any) => o.name || o.optionName).join(', ')}</p>}
+                                        {i.note && <p className="text-xs font-bold text-amber-800 mt-0.5">Obs: {i.note}</p>}
+                                        <p className="text-sm font-bold text-red-600 mt-1">{money(i.price * i.quantity)}</p>
+                                    </div>
+                                    <div className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-lg p-1 shrink-0">
+                                        <button onClick={() => draft.setQuantity(i.key, i.quantity - 1)} aria-label={i.quantity === 1 ? 'Remover' : 'Diminuir'} className="p-2 hover:bg-white rounded">{i.quantity === 1 ? <Trash2 className="w-4 h-4 text-red-500" /> : <Minus className="w-4 h-4" />}</button>
+                                        <span className="text-sm font-bold w-5 text-center">{i.quantity}</span>
+                                        <button onClick={() => draft.setQuantity(i.key, i.quantity + 1)} aria-label="Aumentar" className="p-2 hover:bg-white rounded"><Plus className="w-4 h-4" /></button>
+                                    </div>
                                 </div>
-                            </div>
-                        </div>
+                            ))}
+                            <input value={draft.note} onChange={e => draft.setNote(e.target.value.slice(0, 200))} placeholder="Observação para a cozinha (opcional)" className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 text-base sm:text-sm outline-none focus:border-red-400" />
+                            <button onClick={handleSendRound} disabled={busy} className="w-full py-3.5 rounded-xl bg-red-600 text-white font-black hover:bg-red-700 disabled:opacity-50 flex items-center justify-center gap-2">
+                                {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <Send className="w-5 h-5" />} Enviar para a cozinha ({money(draft.total)})
+                            </button>
+                        </section>
+                    )}
+
+                    {selectedItems.length === 0 && draft.items.length === 0 && (
+                        <p className="text-center text-gray-500 mt-8 text-sm">Nenhum item lançado. Toque nos produtos para montar o pedido.</p>
+                    )}
+                    {itemGroups.map(group => (
+                        <section key={group.key} className="bg-white rounded-xl border border-gray-200">
+                            {group.round && (
+                                <div className="flex items-center justify-between gap-2 px-3 py-2 border-b border-gray-100">
+                                    <span className="text-xs font-bold text-gray-600">{group.round.number}º pedido, {new Date(group.round.createdAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}{group.round.source === 'tablet' ? ' (tablet)' : ''}</span>
+                                    <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${ROUND_COLOR[group.round.status] || ''}`}>{ROUND_LABEL[group.round.status]}</span>
+                                </div>
+                            )}
+                            {group.items.map(i => (
+                                <div key={i.id} className="px-3 py-2.5 border-b border-gray-50 last:border-0 flex items-start justify-between gap-2">
+                                    <div className="min-w-0">
+                                        <p className="font-bold text-gray-800 text-sm leading-tight">{i.quantity}x {i.productName}</p>
+                                        {i.selectedOptions?.length > 0 && <p className="text-xs text-gray-500 mt-0.5">{i.selectedOptions.map((o: any) => o.name || o.optionName).join(', ')}</p>}
+                                        {i.note && <p className="text-xs font-bold text-amber-800 mt-0.5">Obs: {i.note}</p>}
+                                        <p className="text-sm font-bold text-gray-700 mt-1">{money(i.price * i.quantity)}</p>
+                                    </div>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                        <button onClick={() => repeatItem(i)} className="px-2.5 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700">Repetir</button>
+                                        <button onClick={() => removeItem(i, 1)} aria-label={`Tirar 1 ${i.productName}`} className="p-2 rounded-lg text-gray-500 hover:text-red-600 hover:bg-red-50"><Trash2 className="w-4 h-4" /></button>
+                                    </div>
+                                </div>
+                            ))}
+                        </section>
                     ))}
                 </div>
 
@@ -394,18 +495,16 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                         <span className="text-sm font-bold text-gray-500 uppercase">Subtotal</span>
                         <span className="text-2xl font-black text-gray-900">{money(selectedSubtotal)}</span>
                     </div>
-                    <div className="flex gap-2">
-                        {selectedItems.length === 0 && (
-                            <button onClick={handleCancelTab} className="px-4 py-3 rounded-xl bg-gray-100 text-gray-600 font-bold text-sm hover:bg-gray-200">Cancelar</button>
-                        )}
-                        <button
-                            onClick={openCloseModal}
-                            disabled={selectedItems.length === 0}
-                            className={`flex-1 py-3.5 rounded-xl font-black text-lg ${selectedItems.length === 0 ? 'bg-gray-200 text-gray-400 cursor-not-allowed' : 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200'}`}
-                        >
-                            Fechar conta
+                    {selectedItems.length === 0 ? (
+                        <button onClick={handleReleaseTable} className="w-full py-3.5 rounded-xl bg-gray-900 text-white font-black hover:bg-black flex items-center justify-center gap-2">
+                            <DoorOpen className="w-5 h-5" /> Liberar mesa sem consumo
                         </button>
-                    </div>
+                    ) : (
+                        <div className="flex gap-2">
+                            <button onClick={handlePrintBill} className="px-4 py-3.5 rounded-xl bg-gray-100 text-gray-800 font-bold hover:bg-gray-200 flex items-center gap-2 whitespace-nowrap"><Printer className="w-5 h-5" /> Imprimir conta</button>
+                            <button onClick={openCloseModal} className="flex-1 py-3.5 rounded-xl font-black bg-green-600 text-white hover:bg-green-700">Fechar conta</button>
+                        </div>
+                    )}
                 </div>
             </>
         );
@@ -472,9 +571,11 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
 
                 {/* Consumo: botão fixo + gaveta no celular */}
                 <div className="md:hidden fixed bottom-0 inset-x-0 z-30 bg-white border-t border-gray-200 px-3 pt-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] shadow-[0_-10px_20px_rgba(0,0,0,0.1)]">
-                    <button onClick={() => setConsumoOpen(true)} className="w-full bg-red-600 text-white rounded-xl px-4 py-3.5 flex justify-between items-center font-bold shadow-lg shadow-red-200 active:scale-95 transition-transform">
-                        <span className="flex items-center gap-2"><Receipt className="w-5 h-5" /> Consumo <span className="bg-red-700 px-2 py-0.5 rounded text-sm">{itemCount}</span></span>
-                        <span className="flex items-center gap-1">{money(selectedSubtotal)} <ChevronUp className="w-5 h-5" /></span>
+                    <button onClick={() => setConsumoOpen(true)} className={`w-full text-white rounded-xl px-4 py-3.5 flex justify-between items-center font-bold active:scale-95 transition-transform ${draft.items.length > 0 ? 'bg-red-600' : 'bg-gray-900'}`}>
+                        {draft.items.length > 0
+                            ? <span className="flex items-center gap-2"><Send className="w-5 h-5" /> Revisar e enviar ({draft.items.reduce((a, i) => a + i.quantity, 0)})</span>
+                            : <span className="flex items-center gap-2"><Receipt className="w-5 h-5" /> Conta <span className="bg-white/20 px-2 py-0.5 rounded text-sm">{itemCount}</span></span>}
+                        <span className="flex items-center gap-1">{money(draft.items.length > 0 ? draft.total : selectedSubtotal)} <ChevronUp className="w-5 h-5" /></span>
                     </button>
                 </div>
 
@@ -492,7 +593,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                     <ProductOptionsModal
                         product={optionsProduct}
                         onClose={() => setOptionsProduct(null)}
-                        onConfirm={(opts, qty) => { addItem(optionsProduct, opts, qty); setOptionsProduct(null); }}
+                        onConfirm={(opts, qty, note) => { addItem(optionsProduct, opts, qty, note); setOptionsProduct(null); }}
                     />
                 )}
 
@@ -521,6 +622,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                                 <button onClick={() => setClosing(false)} className="p-2 bg-gray-100 rounded-full"><X className="w-4 h-4" /></button>
                             </div>
                             <div className="p-5 space-y-4">
+                                {unfinished && <p className="text-sm font-bold text-amber-900 bg-amber-50 border border-amber-200 rounded-xl p-3">Esta mesa ainda tem pedido na cozinha.</p>}
                                 <div className="flex justify-between text-sm"><span className="text-gray-600">Consumo</span><span className="font-bold">{money(selectedSubtotal)}</span></div>
 
                                 <div className="flex items-center justify-between gap-3 bg-gray-50 border border-gray-200 rounded-xl p-3">
@@ -572,7 +674,8 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                                     )}
                                 </div>
                             </div>
-                            <div className="p-5 border-t border-gray-100">
+                            <div className="p-5 border-t border-gray-100 space-y-2">
+                                <button onClick={handlePrintBill} className="w-full py-3 rounded-xl bg-gray-100 text-gray-800 font-bold hover:bg-gray-200 flex items-center justify-center gap-2"><Printer className="w-5 h-5" /> Imprimir conta</button>
                                 <button onClick={handleConfirmClose} disabled={busy} className={`w-full py-4 rounded-xl font-black text-lg flex items-center justify-center gap-2 ${busy ? 'bg-gray-300 text-gray-500' : 'bg-green-600 text-white hover:bg-green-700 shadow-lg shadow-green-200'}`}>
                                     {busy ? <Loader2 className="w-5 h-5 animate-spin" /> : <CheckCircle className="w-5 h-5" />} Confirmar pagamento
                                 </button>
@@ -606,6 +709,10 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                 <div className="mb-4 bg-red-50 border border-red-200 text-red-700 text-sm font-medium rounded-xl p-4">{loadError}</div>
             )}
 
+            {missingSql && (
+                <div className="mb-4 bg-amber-50 border border-amber-300 text-amber-900 text-sm font-medium rounded-xl p-4">Os pedidos das mesas ainda não chegam à cozinha: falta executar no banco o SQL <b>20261228_salao_rodadas_chamados_caixa.sql</b>.</div>
+            )}
+
             {tables.length === 0 && !loadError ? (
                 <div className="bg-white rounded-2xl border border-dashed border-gray-300 p-10 text-center">
                     <p className="font-bold text-gray-700 mb-1">Nenhuma mesa cadastrada</p>
@@ -617,6 +724,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                     {tables.map(t => {
                         const tab = tabByTable[t.id];
                         const occupied = !!tab;
+                        const ready = !!tab && rounds.some(r => r.tabId === tab.id && r.status === 'ready');
                         return (
                             <button
                                 key={t.id}
@@ -627,6 +735,7 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                                     <span className="text-3xl font-black text-gray-900 leading-none">{t.number}</span>
                                     <span className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${occupied ? 'bg-red-600 text-white' : 'bg-green-100 text-green-700'}`}>{occupied ? 'Ocupada' : 'Livre'}</span>
                                 </div>
+                                {ready && <p className="mt-2 text-xs font-black bg-green-600 text-white rounded-lg px-2 py-1 w-fit">Pedido pronto</p>}
                                 {t.label && <p className="text-xs text-gray-500 mt-1 truncate">{t.label}</p>}
                                 {occupied ? (
                                     <div className="mt-3 space-y-0.5">
@@ -678,15 +787,21 @@ const SalonView: React.FC<SalonViewProps> = ({ company, products }) => {
                         <div className="p-5 overflow-y-auto space-y-2">
                             {tables.length === 0 && <p className="text-sm text-gray-400 text-center">Nenhuma mesa ainda.</p>}
                             {tables.map(t => (
-                                <div key={t.id} className="flex items-center gap-2 bg-gray-50 border border-gray-200 rounded-xl p-2">
+                                <div key={t.id} className="flex flex-wrap items-center gap-2 bg-gray-50 border border-gray-200 rounded-xl p-2">
                                     <span className="w-10 h-10 rounded-lg bg-white border border-gray-200 flex items-center justify-center font-black">{t.number}</span>
                                     <input
                                         defaultValue={t.label || ''}
                                         onBlur={e => { if ((e.target.value || '') !== (t.label || '')) handleRenameTable(t, e.target.value); }}
                                         placeholder="Apelido (ex: Varanda)"
-                                        className="flex-1 bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none"
+                                        className="flex-1 min-w-0 bg-white border border-gray-200 rounded-lg px-3 py-2 text-sm outline-none"
                                     />
-                                    <button onClick={() => handleDeleteTable(t)} className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg"><Trash2 className="w-4 h-4" /></button>
+                                    <button onClick={() => handleDeleteTable(t)} className="p-2 text-gray-400 hover:text-red-600 hover:bg-red-50 rounded-lg" aria-label={`Excluir mesa ${t.number}`}><Trash2 className="w-4 h-4" /></button>
+                                    <div className="w-full flex gap-2">
+                                        <button onClick={() => copyTableLink(t)} className="flex-1 py-2 rounded-lg bg-white border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-100 flex items-center justify-center gap-2">
+                                            {copiedTable === t.id ? <><Check className="w-4 h-4 text-green-600" /> Link copiado</> : <><Link2 className="w-4 h-4" /> Copiar link do tablet</>}
+                                        </button>
+                                        <a href={tableLink(t)} target="_blank" rel="noreferrer" className="px-4 py-2 rounded-lg bg-white border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-100 flex items-center gap-2"><ExternalLink className="w-4 h-4" /> Abrir</a>
+                                    </div>
                                 </div>
                             ))}
                         </div>

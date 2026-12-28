@@ -35,6 +35,9 @@ const AdminView = lazy(() => import('./components/AdminView'));
 const PartnerView = lazy(() => import('./components/PartnerView'));
 const CourierView = lazy(() => import('./components/CourierView'));
 const ClientView = lazy(() => import('./components/ClientView'));
+const TableKioskView = lazy(() => import('./components/TableKioskView'));
+const KitchenScreen = lazy(() => import('./components/StaffScreens').then(m => ({ default: m.KitchenScreen })));
+const PanelScreen = lazy(() => import('./components/StaffScreens').then(m => ({ default: m.PanelScreen })));
 
 // --- SERVIÇOS E UTILITÁRIOS ---
 import { supabase } from './services/supabaseClient';
@@ -1975,6 +1978,10 @@ const App: React.FC = () => {
                     <button onClick={handleLogout} className="mt-8 bg-black text-white px-8 py-3 rounded-xl font-bold">Sair</button>
                 </div>
             );
+        } else if (/^\/cozinha\/?$/.test(window.location.pathname)) {
+            ViewToRender = <KitchenScreen company={myCompany} orders={partnerOrders} updateOrderStatus={updateOrderStatus} />;
+        } else if (/^\/painel\/?$/.test(window.location.pathname)) {
+            ViewToRender = <PanelScreen company={myCompany} orders={partnerOrders} />;
         } else {
             ViewToRender = <PartnerView 
                 company={myCompany} 
@@ -2047,4 +2054,22 @@ const App: React.FC = () => {
       </div>
   );
 };
-export default App;
+
+/** Cardápio de uma loja para o tablet da mesa */
+const loadTableProducts = async (companyId: string): Promise<Product[]> => {
+    const { data, error } = await supabase.from('products').select('*').eq('companyId', companyId);
+    if (error) throw error;
+    return enrichProductsWithIngredients(data || []);
+};
+
+/** O tablet da mesa (/mesa/:loja/:mesa) não usa login nem carrega nada do painel. */
+const Root: React.FC = () => {
+    const table = window.location.pathname.match(/^\/mesa\/([^/]+)\/([^/]+)/);
+    if (!table) return <App />;
+    return (
+        <Suspense fallback={<div className="min-h-screen flex items-center justify-center"><Loader2 className="w-12 h-12 text-red-600 animate-spin" /></div>}>
+            <TableKioskView companyId={decodeURIComponent(table[1])} tableId={decodeURIComponent(table[2])} loadProducts={loadTableProducts} />
+        </Suspense>
+    );
+};
+export default Root;

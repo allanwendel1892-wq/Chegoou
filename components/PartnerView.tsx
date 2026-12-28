@@ -3,6 +3,11 @@ import { Company, Product, Order, ViewState, Address, ProductGroup, ProductOptio
 import { enhanceProductImage } from '../services/geminiService';
 import { Plus, Image as ImageIcon, Sparkles, Clock, MapPin, Truck, Check, X, GripVertical, Settings2, ChefHat, Utensils, DollarSign, Store, Calendar, Upload, Save, Disc, Trash2, LogOut, Layers, ChevronDown, ChevronUp, MessageCircle, Send, ArrowLeft, Edit, Loader2, Navigation, MousePointer2, Map as MapIcon, Crosshair, CheckCircle, Camera, AlertTriangle, Wand2, ShoppingBag, Bike, Wallet, XCircle, ArrowRight, Lock, Unlock, Banknote, AlertCircle, Info, MessageSquare, CreditCard, Printer, TrendingUp, Copy, Link2, StickyNote, QrCode, Tag } from 'lucide-react';
 import { printOrderLabel } from '../services/labelService';
+import { notifyCustomerWhatsApp, notifyStatusChange } from '../services/notifyService';
+import { SalonRound, isRound, roundToOrder, useSalonRounds } from '../services/salonService';
+import CashierView, { CashierPinSettings } from './CashierView';
+import CallAlerts from './CallAlerts';
+import somPedido from '../somPedido.mp3';
 import { uploadProductImage, uploadCompanyImage } from '../services/imageUpload';
 import DashboardView from './DashboardView';
 import WhatsAppBotView from './WhatsAppBotView';
@@ -24,6 +29,7 @@ import {
     listPrinters,
     printToConfiguredPrinters,
     hasAnyPrinterConfigured,
+    printViaBrowser,
 } from '../services/printService';
 
 interface PartnerViewProps {
@@ -42,79 +48,6 @@ interface PartnerViewProps {
   onDeleteOrder: (orderId: string) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
 }
-
-// URL do Webhook do n8n (fluxo Evolution API / WhatsApp)
-const N8N_NOTIFY_WEBHOOK_URL = 'https://n8n-webhook.znzrqn.easypanel.host/webhook/6403e26a-5410-4756-a4db-7f3c3d2edeb0';
-
-// Eventos de notificação ao cliente
-type NotifyEvent = 'preparing' | 'ready_pickup' | 'delivering';
-
-// Controle anti-duplicidade: guarda "pedido:evento" já notificados (memória + localStorage,
-// para sobreviver a F5 e a múltiplos cliques/drops no mesmo card).
-const NOTIFIED_STORAGE_KEY = 'partner_notified_order_events_v1';
-const NOTIFIED_MAX_ENTRIES = 500;
-
-const readNotifiedFromStorage = (): string[] => {
-    try {
-        const raw = localStorage.getItem(NOTIFIED_STORAGE_KEY);
-        const parsed = raw ? JSON.parse(raw) : [];
-        return Array.isArray(parsed) ? parsed : [];
-    } catch {
-        return [];
-    }
-};
-
-const notifiedEvents = new Set<string>(readNotifiedFromStorage());
-
-const persistNotified = () => {
-    try {
-        const list = Array.from(notifiedEvents).slice(-NOTIFIED_MAX_ENTRIES);
-        localStorage.setItem(NOTIFIED_STORAGE_KEY, JSON.stringify(list));
-    } catch { /* storage indisponível: segue só com a memória */ }
-};
-
-// Dispara a notificação de WhatsApp via n8n. Não bloqueia a UI e não quebra o fluxo se falhar.
-// Cada combinação pedido+evento é enviada no máximo uma vez.
-const notifyCustomerWhatsApp = (order: Order, event: NotifyEvent, companyId: string, companyName: string) => {
-    if (!order.customerPhone) return;
-
-    const dedupKey = `${order.id}:${event}`;
-    if (notifiedEvents.has(dedupKey)) return;
-    // Marca ANTES do fetch para bloquear cliques/drops repetidos enquanto a requisição está em andamento
-    notifiedEvents.add(dedupKey);
-    persistNotified();
-
-    const shortId = order.id.slice(-4);
-    const messages: Record<NotifyEvent, string> = {
-        preparing: `Oi, ${order.customerName}! Seu pedido #${shortId} em ${companyName} acabou de entrar em preparo. 👨‍🍳🍽️`,
-        ready_pickup: `Oi, ${order.customerName}! Seu pedido #${shortId} em ${companyName} está pronto para retirada. 🛍️✅`,
-        delivering: `Oi, ${order.customerName}! Seu pedido #${shortId} de ${companyName} saiu para entrega. 🛵💨`,
-    };
-    const message = messages[event];
-
-    fetch(N8N_NOTIFY_WEBHOOK_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-            event,
-            orderId: order.id,
-            customerName: order.customerName,
-            customerPhone: order.customerPhone,
-            companyId,
-            companyName,
-            message,
-        }),
-    })
-    .then(res => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    })
-    .catch(err => {
-        console.error('Falha ao notificar cliente via WhatsApp (n8n):', err);
-        // Libera para uma nova tentativa, já que a mensagem não foi entregue ao n8n
-        notifiedEvents.delete(dedupKey);
-        persistNotified();
-    });
-};
 
 const COMPANY_CATEGORIES = [
     "Lanches", "Pizza", "Japonesa", "Brasileira", "Açaí", 
@@ -231,6 +164,7 @@ interface FormattedOrderItem {
   quantity: number;
   productName: string;
   groups: FormattedOptionGroup[];
+  note?: string;
 }
 
 const OrderCard = React.memo(function OrderCard({ order, status, orderChats, products, onClickOrder, onDrop, onOpenChat, onPrintOrder, onToggleDeliveryMethod, onTogglePayment }: OrderCardProps) {
@@ -241,6 +175,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
   const pMethod = order.paymentMethod?.toLowerCase() || '';
   const dMethod = order.deliveryMethod?.toLowerCase() || '';
   const hasNote = !!order.observacoes;
+  const table = isRound(order);
   const isPaid = !!order.pay;
   const changeInfo = getChangeInfo(order);
 
@@ -250,7 +185,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
   const formattedItems: FormattedOrderItem[] = useMemo(() => {
     if (!Array.isArray(order.items) || order.items.length === 0) return [];
 
-    return order.items.slice(0, 3).map((item, idx) => {
+    return (isRound(order) ? order.items : order.items.slice(0, 3)).map((item, idx) => {
         const originalProduct = products.find(p => p.name === item.productName);
         const isPizza = (item as any).pricingMode === 'pizza' || originalProduct?.pricingMode === 'pizza';
 
@@ -288,6 +223,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
             quantity: item.quantity,
             productName: item.productName,
             groups,
+            note: (item as any).note || undefined,
         };
     });
   }, [order.items, products]);
@@ -314,7 +250,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
 
           <div className="flex justify-between items-start mb-2">
               <span className="font-bold text-gray-900 group-hover:text-red-600 transition-colors flex items-center gap-1.5">
-                  #{order.id.slice(-4)}
+                  {table ? `Mesa ${(order as any).tableNumber}` : `#${order.id.slice(-4)}`}
                   {hasNote && (
                       <span title="Existe observação interna neste pedido (oculta para o cliente)">
                           <StickyNote className="w-3.5 h-3.5 text-amber-500" fill="currentColor" fillOpacity={0.15} />
@@ -328,7 +264,11 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
           </div>
 
           <div className="mb-3">
-              {dMethod.includes('pickup') || dMethod.includes('retirada') ? (
+              {table ? (
+                  <span className="inline-flex items-center gap-1.5 bg-red-600 text-white px-2 py-1 rounded-md text-xs font-bold">
+                      <Utensils className="w-3 h-3" /> {(order as any).roundNumber}º pedido da mesa{(order as any).roundSource === 'tablet' ? ', pelo tablet' : ''}
+                  </span>
+              ) : dMethod.includes('pickup') || dMethod.includes('retirada') ? (
                   <span className="inline-flex items-center gap-1.5 bg-purple-50 text-purple-700 border border-purple-100 px-2 py-1 rounded-md text-[10px] font-bold uppercase tracking-wide">
                       <Store className="w-3 h-3" /> Retirada
                   </span>
@@ -379,9 +319,10 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                                       ))}
                                   </div>
                               )}
+                              {item.note && <p className="mt-1 text-xs font-bold text-amber-900 bg-amber-100 rounded px-1.5 py-1 break-words">Obs: {item.note}</p>}
                           </div>
                       ))}
-                      {order.items.length > 3 && <div className="text-[10px] text-center text-gray-400 font-medium pt-1">Ver mais {order.items.length - 3} itens...</div>}
+                      {!table && order.items.length > 3 && <div className="text-[10px] text-center text-gray-400 font-medium pt-1">Ver mais {order.items.length - 3} itens...</div>}
                   </>
               ) : (
                   <p className="text-xs text-gray-600 italic whitespace-pre-wrap leading-relaxed break-words">
@@ -391,7 +332,9 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
           </div>
 
           <div className="mb-2">
-              {pMethod.includes('cash') || pMethod.includes('dinheiro') ? (
+              {table ? (
+                  <p className="text-xs font-bold text-gray-600">Entra na conta da mesa</p>
+              ) : pMethod.includes('cash') || pMethod.includes('dinheiro') ? (
                   <div className="flex flex-col gap-1 w-fit max-w-full">
                       <div className="bg-green-100 text-green-800 text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1 border border-green-200 w-fit">
                           <DollarSign className="w-3 h-3 shrink-0"/>
@@ -458,7 +401,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                                   'waiting_payment': 'pending',
                                   'pending': 'preparing',
                                   'preparing': 'ready',
-                                  'ready': 'delivering',
+                                  'ready': table ? 'delivered' : 'delivering',
                                   'waiting_courier': 'delivering',
                                   'delivering': 'delivered'
                               };
@@ -479,22 +422,26 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                       <button
                           onClick={(e) => { e.stopPropagation(); onPrintOrder(order); }}
                           className="relative p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
-                          title={(order as any).comanda_impressa ? 'Imprimir Pedido (comanda já impressa pelo agente)' : 'Imprimir Pedido (comanda ainda não impressa pelo agente)'}
+                          title={table ? 'Imprimir pedido' : (order as any).comanda_impressa ? 'Imprimir Pedido (comanda já impressa pelo agente)' : 'Imprimir Pedido (comanda ainda não impressa pelo agente)'}
                       >
                           <Printer className="w-4 h-4" />
-                          <PrintDot printed={!!(order as any).comanda_impressa} />
+                          {!table && <PrintDot printed={!!(order as any).comanda_impressa} />}
                       </button>
 
-                      <button
+                      {!table && <button
     onClick={(e) => { e.stopPropagation(); onPrintOrder(order, 'label'); }}
     className="relative p-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-gray-200 transition-colors"
     title={(order as any).etiqueta_impressa ? 'Imprimir Etiqueta (já impressa pelo agente)' : 'Imprimir Etiqueta (ainda não impressa pelo agente)'}
 >
     <Tag className="w-4 h-4" />
     <PrintDot printed={!!(order as any).etiqueta_impressa} />
-</button>
+</button>}
                       
-                      {onToggleDeliveryMethod && (
+                      {table && status !== 'delivered' && status !== 'cancelled' && (
+                          <button onClick={(e) => { e.stopPropagation(); onDrop(order.id, 'cancelled'); }} className="px-2.5 py-1.5 rounded-lg bg-gray-100 text-gray-600 hover:bg-red-50 hover:text-red-600 text-xs font-bold">Cancelar</button>
+                      )}
+
+                      {!table && onToggleDeliveryMethod && (
                           <button
                               onClick={(e) => { e.stopPropagation(); onToggleDeliveryMethod(order); }}
                               className="p-1.5 rounded-lg bg-purple-50 text-purple-600 hover:bg-purple-100 transition-colors"
@@ -504,7 +451,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                           </button>
                       )}
 
-                      {onTogglePayment && (
+                      {!table && onTogglePayment && (
                           <button
                               onClick={(e) => { e.stopPropagation(); onTogglePayment(order.id, !isPaid); }}
                               className={`p-1.5 rounded-lg transition-colors ${
@@ -520,7 +467,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                   </div>
 
                   <div>
-                      {!isWhatsapp && (
+                      {!isWhatsapp && !table && (
                         <button
                             onClick={(e) => { e.stopPropagation(); onOpenChat(order.id); }}
                             className={`px-2.5 py-1.5 rounded-lg transition-all flex items-center gap-1.5 text-xs font-bold
@@ -1110,9 +1057,20 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   // Agrupa os pedidos por status UMA ÚNICA VEZ por render de `orders`, em vez de rodar
   // `orders.filter(...)` inline em cada KanbanColumn (o que gerava uma nova referência de
   // array a cada render do PartnerView e quebrava a memoização das colunas).
+  const { rounds, missingSql, changeStatus: changeRoundStatus, refresh: refreshRounds } = useSalonRounds(company.id, (round: SalonRound) => {
+      new Audio(somPedido).play().catch(() => {});
+      if (autoPrintRef.current) printRef.current?.(roundToOrder(round));
+  });
+  const roundsRef = useRef(rounds);
+  roundsRef.current = rounds;
+  const autoPrintRef = useRef(autoPrintEnabled);
+  autoPrintRef.current = autoPrintEnabled;
+  const printRef = useRef<((order: Order) => void) | null>(null);
+
   const groupedOrders = useMemo(() => {
-      // Pedidos do SALÃO (origin 'salon') não aparecem no Kanban de delivery
-      const list = orders.filter(o => o.origin?.toLowerCase() !== 'salon');
+      // A venda gerada ao fechar a conta (origin 'salon') não vai ao Kanban: quem aparece são as rodadas da mesa
+      const list = [...orders.filter(o => o.origin?.toLowerCase() !== 'salon'), ...rounds.map(roundToOrder)]
+          .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
       return {
           waiting_payment: list.filter(o => o.status === 'waiting_payment'),
           pending: list.filter(o => o.status === 'pending'),
@@ -1122,11 +1080,11 @@ const PartnerView: React.FC<PartnerViewProps> = ({
           delivered: list.filter(o => o.status === 'delivered'),
           cancelled: list.filter(o => o.status === 'cancelled')
       };
-  }, [orders]);
+  }, [orders, rounds]);
   // Handlers estáveis (useCallback com deps vazias, pois usam apenas setters de estado)
   // para que as props do KanbanColumn não mudem de referência a cada render.
   const handleOpenChat = useCallback((orderId: string) => setActiveChatOrder(orderId), []);
-  const handleSetEditingOrder = useCallback((order: Order) => setEditingOrder(order), []);
+  const handleSetEditingOrder = useCallback((order: Order) => { if (!isRound(order)) setEditingOrder(order); }, []);
   // Cache local para o card/quadro atualizar na hora, antes do refresh dos pedidos
   const [deliveredAtLocal, setDeliveredAtLocal] = useState<Record<string, string>>({});
 
@@ -1465,11 +1423,15 @@ const PartnerView: React.FC<PartnerViewProps> = ({
                   <span class="price" style="font-weight:bold; font-size: 14px; margin-top: 3px;">R$ ${(item.price * item.quantity).toFixed(2)}</span>
               </div>
               ${optionsHtml}
+              ${(item as any).note ? `<div style="border: 2px solid #000; padding: 6px; font-size: 16px; font-weight: 900;">OBS: ${String((item as any).note).toUpperCase().replace(/&/g, '&amp;').replace(/</g, '&lt;')}</div>` : ''}
               <div style="border-bottom: 1px dotted #999; margin: 15px 0;"></div>
           `;
       }).join('') : `<p>${order.raw_description || 'Itens não estruturados'}</p>`;
 
-      const addressHtml = order.deliveryMethod === 'pickup'
+      const table = isRound(order) ? (order as any).tableNumber as number : null;
+      const addressHtml = table !== null
+      ? `<p style="text-align:center; font-weight:900; font-size:24px; margin: 10px 0;">SERVIR NA MESA ${table}</p>`
+      : order.deliveryMethod === 'pickup'
       ? '<p style="text-align:center; font-weight:bold; font-size:16px; margin: 10px 0;">RETIRADA NO BALCÃO</p>'
       : `
           <p style="font-weight:bold; font-size: 14px;">ENTREGA</p>
@@ -1481,7 +1443,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       const printChange = getChangeInfo(order);
       const paymentInfo = order.paymentMethod === 'cash' 
         ? `DINHEIRO ${printChange.kind !== 'none' ? `(paga com R$ ${printChange.paid.toFixed(2)})` : ''}${printChange.kind === 'ok' && printChange.change > 0 ? `<br/>TROCO: R$ ${printChange.change.toFixed(2)}` : ''}`
-        : order.paymentMethod.toUpperCase();
+        : table !== null ? 'NA CONTA DA MESA' : order.paymentMethod.toUpperCase();
         
       // AQUI CRIAMOS O BLOCO CONDICIONAL DAS OBSERVAÇÕES
       const observacoesHtml = order.observacoes 
@@ -1521,12 +1483,12 @@ const PartnerView: React.FC<PartnerViewProps> = ({
                   <div class="center">
                        <h3 class="bold">${company.name}</h3>
                       <p>${new Date(order.timestamp).toLocaleString()}</p>
-                      <h2 style="font-size: 28px; font-weight: 900; margin: 10px 0;">#${order.id.slice(-4)}</h2>
+                      <h2 style="font-size: 28px; font-weight: 900; margin: 10px 0;">${table !== null ? `MESA ${table}` : `#${order.id.slice(-4)}`}</h2>${table !== null ? `<p class="bold">${(order as any).roundNumber}º PEDIDO DA MESA</p>` : ''}
                   </div>
                   <div class="line"></div>
                    <div style="margin-bottom: 10px; font-size: 14px;">
                       <span class="bold">Cliente:</span> <span style="font-weight: bold; font-size: 16px;">${order.customerName.toUpperCase()}</span><br/>
-                      <span class="bold">Tel:</span> ${order.customerPhone}
+                      ${order.customerPhone ? `<span class="bold">Tel:</span> ${order.customerPhone}` : ''}
                   </div>
                   
                   ${observacoesHtml}${(order as any).customerNotes ? '<div style="margin: 15px 0; border: 2px solid #000; padding: 10px;"><span class="bold" style="font-size: 14px;">OBS. DO CLIENTE:</span><br/><span style="font-weight: 900; font-size: 18px; display: block; margin-top: 5px;">' + String((order as any).customerNotes).toUpperCase().replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</span></div>' : ''}
@@ -1561,27 +1523,6 @@ const PartnerView: React.FC<PartnerViewProps> = ({
           </html>
        `;
 
-      // Fallback: impressão pela janela do navegador (impressora padrão do PC)
-      const printViaBrowser = (html: string) => {
-          const iframe = document.createElement('iframe');
-          iframe.style.display = 'none';
-          document.body.appendChild(iframe);
-
-          const iframeDoc = iframe.contentWindow?.document;
-          if (iframeDoc) {
-              iframeDoc.write(html);
-              iframeDoc.close();
-
-              setTimeout(() => {
-                  iframe.contentWindow?.focus();
-                  iframe.contentWindow?.print();
-                  setTimeout(() => {
-                      document.body.removeChild(iframe);
-                  }, 2000);
-              }, 500);
-          }
-      };
-
       // Via da COZINHA: mesmo pedido, sem valores (.price oculto) e com faixa de identificação
       const kitchenHtml = htmlContent
           .replace('</style>', '.price { display: none !important; }</style>')
@@ -1610,6 +1551,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
           }
       });
   }, [products, company.name, localCompany]);
+  printRef.current = handlePrintOrder;
 
   useEffect(() => {
     const healFinancials = async () => {
@@ -2109,6 +2051,16 @@ const PartnerView: React.FC<PartnerViewProps> = ({
 
   // Lógica Modificada de Drag & Drop para Interceptação de Entregadores
   const handleDragDropOrder = useCallback((orderId: string, status: Order['status']) => {
+      // Pedido de mesa: não tem pagamento nem entrega. Depois de pronto, vai direto para Concluído
+      const round = roundsRef.current.find(r => r.id === orderId);
+      if (round) {
+          if (status === 'waiting_payment') return;
+          const next = status === 'delivering' || status === 'waiting_courier' ? 'delivered' : status;
+          if (next === round.status) return;
+          if (next === 'cancelled' && !window.confirm(`Cancelar este pedido da mesa ${round.tableNumber}? Os itens saem da conta.`)) return;
+          changeRoundStatus(orderId, next);
+          return;
+      }
       const order = ordersRef.current.find(o => o.id === orderId);
       const isDelivery = order && !(order.deliveryMethod?.toLowerCase().includes('pickup') || order.deliveryMethod?.toLowerCase().includes('retirada'));
       
@@ -2128,13 +2080,8 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       // Só notifica quando o status realmente mudou (evita reenvio ao soltar o card na mesma coluna)
       if (!order || order.status === status) return;
 
-      if (status === 'preparing') {
-          notifyCustomerWhatsApp(order, 'preparing', company.id, company.name);
-      } else if (status === 'ready' && !isDelivery) {
-          // Pedido de retirada pronto no balcão
-          notifyCustomerWhatsApp(order, 'ready_pickup', company.id, company.name);
-      }
-  }, [updateOrderStatus, company.id, company.name, markOrderDelivered]);
+      notifyStatusChange(order, status, company.id, company.name);
+  }, [updateOrderStatus, company.id, company.name, markOrderDelivered, changeRoundStatus]);
 
   // Handler estável (useCallback) para alternar entre entrega/retirada direto no card do Kanban,
   // evitando recriar uma função inline por coluna a cada render do PartnerView.
@@ -2579,6 +2526,8 @@ delete updated.mapLink;
             />
         )}
 
+        <CallAlerts companyId={company.id} />
+
         {activeChatOrder && (
             <ChatPanel
                 orderId={activeChatOrder}
@@ -2939,6 +2888,9 @@ delete updated.mapLink;
              {view === ViewState.POS && (
                 <POSView 
                     products={products} 
+                    rounds={rounds}
+                    missingSql={missingSql}
+                    onRoundsChanged={refreshRounds}
                     company={localCompany} 
                     onPlaceOrder={async (newOrder) => {
                          try {
@@ -2956,6 +2908,8 @@ delete updated.mapLink;
                 />
             )}
 
+            {view === ViewState.CASHIER && <CashierView company={localCompany} onOpenSettings={() => handleNavigation(ViewState.SETTINGS)} />}
+
             {view === ViewState.HISTORY && (
     <HistoryView companyId={company.id} />
 )}
@@ -2968,6 +2922,8 @@ delete updated.mapLink;
                             <p className="text-gray-500"></p>
                         </div>
                         <div className="flex gap-2 flex-wrap justify-end">
+                             <a href="/cozinha" target="_blank" rel="noreferrer" className="px-4 py-2 bg-white rounded-lg border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-2"><ChefHat className="w-5 h-5 text-red-600" /> Tela da cozinha</a>
+                             <a href="/painel" target="_blank" rel="noreferrer" className="px-4 py-2 bg-white rounded-lg border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-2"><Store className="w-5 h-5 text-red-600" /> Painel de senhas</a>
                              <div
                                  className="px-4 py-2 bg-white rounded-lg border border-gray-200 flex items-center gap-3"
                                  title="Estimativa de tempo (em minutos) exibida para os clientes sobre a saída dos pedidos"
@@ -3448,6 +3404,7 @@ delete updated.mapLink;
                                      maxLength={6}
                                 />
                             </div>
+                            <CashierPinSettings companyId={company.id} savedManagerPin={company.adminPin || ''} />
                          </div>
 
                         <div className="grid grid-cols-2 gap-4">

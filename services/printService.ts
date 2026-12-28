@@ -117,3 +117,30 @@ export const printToConfiguredPrinters = async (
 export const hasAnyPrinterConfigured = (config: PrintConfig) =>
     (config.cashier.enabled && !!config.cashier.printerName) ||
     (config.kitchen.enabled && !!config.kitchen.printerName);
+
+/** Impressão pela janela do navegador (impressora padrão do aparelho). */
+export const printViaBrowser = (html: string) => {
+    const iframe = document.createElement('iframe');
+    iframe.style.display = 'none';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) { iframe.remove(); return; }
+    doc.write(html);
+    doc.close();
+    setTimeout(() => {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+        setTimeout(() => iframe.remove(), 2000);
+    }, 500);
+};
+
+/** Usa a impressora do caixa se houver uma configurada neste aparelho; senão, a janela do navegador. */
+export const printOnCashier = async (html: string) => {
+    const { cashier } = loadPrintConfig();
+    if (!cashier.enabled || !cashier.printerName) { printViaBrowser(html); return; }
+    try { await printOnePrinter(cashier.printerName, html, 1); }
+    catch (e) {
+        console.error('Falha na impressora do caixa:', e);
+        printViaBrowser(html);
+    }
+};

@@ -107,11 +107,14 @@ export const processGroupedOptions = (options: any[]) => {
 
 interface ProductOptionsModalProps {
     product: any;
-    onConfirm: (options: any[], quantity: number) => void;
+    onConfirm: (options: any[], quantity: number, note: string) => void;
+    /** Quantas unidades ainda podem ser pedidas (sem limite quando não informado). */
+    max?: number;
     onClose: () => void;
 }
 
-export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ product, onConfirm, onClose }) => {
+export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ product, onConfirm, onClose, max }) => {
+    const [note, setNote] = useState('');
     const [current, setCurrent] = useState<any[]>([]);
     const [quantity, setQuantity] = useState(1);
 
@@ -152,7 +155,7 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                 return;
             }
         }
-        onConfirm(current, quantity);
+        onConfirm(current, quantity, note.trim());
     };
 
     return (
@@ -162,6 +165,7 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                     <div className="pr-4">
                         <h2 className="text-xl font-black text-gray-900 leading-tight">{product.name}</h2>
                         <p className="text-lg font-bold text-red-600 mt-1">R$ {(product.price || 0).toFixed(2)}</p>
+                        {product.description && <p className="text-sm text-gray-500 mt-1">{product.description}</p>}
                     </div>
                     <button onClick={onClose} className="p-2 bg-gray-100 hover:bg-gray-200 rounded-full shrink-0"><X className="w-5 h-5" /></button>
                 </div>
@@ -186,7 +190,7 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                                                     onChange={e => toggle(group, idx, opt, e.target.checked)}
                                                     className={`w-5 h-5 text-red-600 border-gray-300 focus:ring-red-500 ${group.max === 1 ? 'rounded-full' : 'rounded'}`}
                                                 />
-                                                <span className="text-sm font-medium text-gray-800">{opt.name}</span>
+                                                <span className="text-sm font-medium text-gray-800">{opt.name}{opt.description && <span className="block text-xs text-gray-500">{opt.description}</span>}</span>
                                             </div>
                                             {opt.price
                                                 ? <span className="text-sm text-gray-500 font-medium">+ R$ {opt.price.toFixed(2)}</span>
@@ -197,10 +201,15 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                             </div>
                         </div>
                     ))}
+                    <div className="bg-white border border-gray-200 rounded-xl p-4">
+                        <label htmlFor="item-note" className="font-bold text-gray-800 text-sm uppercase block mb-2">Observação</label>
+                        <textarea id="item-note" value={note} onChange={e => setNote(e.target.value.slice(0, 200))} rows={2} placeholder="Ex: sem cebola, bem passada"
+                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 text-base outline-none focus:border-red-400 resize-none" />
+                    </div>
                 </div>
 
                 <div className="p-4 bg-white border-t border-gray-200 shrink-0 flex items-center gap-3">
-                    <QuantityStepper value={quantity} onChange={setQuantity} />
+                    <QuantityStepper value={quantity} onChange={setQuantity} max={max} />
                     <button onClick={confirm} className="flex-1 bg-red-600 text-white font-bold py-4 rounded-xl flex justify-between items-center px-6 hover:bg-red-700 active:scale-95 transition-all shadow-lg shadow-red-200">
                         <span>Adicionar</span>
                         <span>R$ {(price * quantity).toFixed(2)}</span>
@@ -373,4 +382,27 @@ export const BarcodeCameraButton: React.FC<{ onDetected: (code: string) => void 
             )}
         </>
     );
+};
+
+/** Aviso sonoro para telas de cozinha, painel e chamados. */
+export const chime = () => {
+    try {
+        const Ctx = (window as any).AudioContext || (window as any).webkitAudioContext;
+        if (!Ctx) return;
+        if (!audioCtx) audioCtx = new Ctx();
+        const ctx = audioCtx!;
+        ctx.resume?.();
+        [880, 1175, 1568].forEach((frequency, i) => {
+            const osc = ctx.createOscillator();
+            const gain = ctx.createGain();
+            const at = ctx.currentTime + i * 0.18;
+            osc.frequency.value = frequency;
+            gain.gain.setValueAtTime(0.35, at);
+            gain.gain.exponentialRampToValueAtTime(0.001, at + 0.5);
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start(at);
+            osc.stop(at + 0.5);
+        });
+    } catch { /* áudio indisponível */ }
 };

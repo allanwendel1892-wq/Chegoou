@@ -9,6 +9,7 @@ import {
     BookOpen, Menu, Check, Package, Ticket, Percent, Info
 } from 'lucide-react';
 import { supabase } from '../services/supabaseClient';
+import { prepTimeLabel } from '../services/salonService';
 import QuantityStepper from './QuantityStepper';
 import { optionLeft, sellLimit, unitsLeft, useStockAvailability } from '../services/stockService';
 
@@ -650,7 +651,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
                     <p className="text-sm text-gray-500 mb-4">{company.category} • {company.status === 'open' ? <span className="text-green-500 font-bold">Aberto Agora</span> : <span className="text-red-500 font-bold">Fechado</span>}</p>
 
                     <div className="flex flex-wrap justify-center gap-4 text-sm text-gray-600 bg-gray-50 px-4 py-2 rounded-xl border border-gray-100 w-full">
-                        <div className="flex items-center gap-1.5"><Clock className="w-4 h-4 text-red-600" /> 30-45 min</div>
+                        {prepTimeLabel(company) && <div className="flex items-center gap-1.5"><Clock className="w-4 h-4 text-red-600" /> {prepTimeLabel(company)}</div>}
                         <div className="flex items-center gap-1.5"><Bike className="w-4 h-4 text-red-600" /> Entrega ou Retirada</div>
                     </div>
                 </div>

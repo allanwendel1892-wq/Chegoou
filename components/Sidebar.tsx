@@ -4,7 +4,7 @@ import { supabase } from '../services/supabaseClient';
 import { 
     LayoutDashboard, UtensilsCrossed, MessageSquare, ShoppingBag, 
     LogOut, Settings, Wallet, Ticket, MonitorStop, History, Package, 
-    QrCode, X, RefreshCw, Store, Globe, Bot 
+    QrCode, X, RefreshCw, Store, Globe, Bot, Lock 
 } from 'lucide-react'; 
 
 interface SidebarProps {
@@ -115,6 +115,7 @@ const Sidebar: React.FC<SidebarProps> = ({
   const menuItems = [
     { id: ViewState.DASHBOARD, label: 'Dashboard', icon: LayoutDashboard },
     { id: ViewState.POS, label: 'Frente de Caixa (PDV)', icon: MonitorStop },
+    { id: ViewState.CASHIER, label: 'Caixa', icon: Lock },
     { id: ViewState.ORDERS, label: 'Pedidos (Kanban)', icon: ShoppingBag },
     { id: ViewState.HISTORY, label: 'Histórico', icon: History },
     { id: ViewState.MENU, label: 'Cardápio', icon: UtensilsCrossed },
