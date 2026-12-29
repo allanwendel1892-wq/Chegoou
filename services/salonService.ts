@@ -63,7 +63,7 @@ export const roundToOrder = (r: SalonRound): Order => {
         id: r.id, companyId: r.companyId, companyName: '', customerName: `Mesa ${r.tableNumber}${r.customerName ? ` - ${r.customerName}` : ''}`,
         customerPhone: '', items, total, subtotal: total, deliveryFee: 0, serviceFee: 0, status: r.status, paymentMethod: 'mesa',
         timestamp: new Date(r.createdAt), deliveryCode: '', pickupAddress: {} as any, deliveryType: 'own', deliveryMethod: 'pickup',
-        origin: 'salon-round', customerNotes: r.note || null, tableNumber: r.tableNumber, roundNumber: r.number, roundSource: r.source,
+        origin: 'salon-round', customerNotes: r.note || null, tableNumber: r.tableNumber, roundNumber: r.number, roundSource: r.source, tableCustomer: r.customerName || '',
     } as any;
 };
 export const isRound = (o: { origin?: string }) => o.origin === 'salon-round';

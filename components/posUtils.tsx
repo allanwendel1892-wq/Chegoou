@@ -204,7 +204,7 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                     <div className="bg-white border border-gray-200 rounded-xl p-4">
                         <label htmlFor="item-note" className="font-bold text-gray-800 text-sm uppercase block mb-2">Observação</label>
                         <textarea id="item-note" value={note} onChange={e => setNote(e.target.value.slice(0, 200))} rows={2} placeholder="Ex: sem cebola, bem passada"
-                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 text-base outline-none focus:border-red-400 resize-none" />
+                            className="w-full bg-gray-50 border border-gray-200 rounded-lg px-3 py-2 text-base outline-none focus:border-red-400 resize-none select-text" />
                     </div>
                 </div>
 
@@ -382,6 +382,21 @@ export const BarcodeCameraButton: React.FC<{ onDetected: (code: string) => void 
             )}
         </>
     );
+};
+
+/** Impede a tela do aparelho de apagar enquanto estiver aberta. */
+export const useWakeLock = (enabled = true) => {
+    useEffect(() => {
+        if (!enabled) return;
+        let lock: any;
+        const keepAwake = async () => {
+            if (document.visibilityState !== 'visible') return;
+            try { lock = await (navigator as any).wakeLock?.request('screen'); } catch { /* aparelho sem suporte */ }
+        };
+        keepAwake();
+        document.addEventListener('visibilitychange', keepAwake);
+        return () => { document.removeEventListener('visibilitychange', keepAwake); lock?.release?.(); };
+    }, [enabled]);
 };
 
 /** Aviso sonoro para telas de cozinha, painel e chamados. */

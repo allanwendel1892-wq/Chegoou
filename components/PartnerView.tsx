@@ -7,6 +7,7 @@ import { notifyCustomerWhatsApp, notifyStatusChange } from '../services/notifySe
 import { SalonRound, isRound, roundToOrder, useSalonRounds } from '../services/salonService';
 import CashierView, { CashierPinSettings } from './CashierView';
 import CallAlerts from './CallAlerts';
+import { ScreensaverSettings } from './Screensaver';
 import somPedido from '../somPedido.mp3';
 import { uploadProductImage, uploadCompanyImage } from '../services/imageUpload';
 import DashboardView from './DashboardView';
@@ -3406,6 +3407,8 @@ delete updated.mapLink;
                             </div>
                             <CashierPinSettings companyId={company.id} savedManagerPin={company.adminPin || ''} />
                          </div>
+
+                        <ScreensaverSettings companyId={company.id} savedManagerPin={company.adminPin || ''} />
 
                         <div className="grid grid-cols-2 gap-4">
                              <div className="col-span-2">

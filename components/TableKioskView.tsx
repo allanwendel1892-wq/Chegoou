@@ -3,8 +3,9 @@ import { BellRing, Check, Loader2, Minus, Plus, Receipt, Send, ShoppingBag, Tras
 import { Product } from '../types';
 import { supabase } from '../services/supabaseClient';
 import { cartUsage, sellLimit, useStockAvailability } from '../services/stockService';
-import { ROUND_LABEL, SalonCall, SalonRound, callStaff, isMissingSql, money, prepTimeLabel, round2, useRoundDraft } from '../services/salonService';
-import { ProductOptionsModal, processGroupedOptions } from './posUtils';
+import { ROUND_LABEL, SalonCall, SalonRound, callStaff, isMissingSql, money, newId, prepTimeLabel, round2, useRoundDraft } from '../services/salonService';
+import { ProductOptionsModal, processGroupedOptions, useWakeLock } from './posUtils';
+import { Screensaver, ScreensaverConfig, loadScreensaver } from './Screensaver';
 
 /**
  * TABLET DA MESA (/mesa/:loja/:mesa)
@@ -13,8 +14,8 @@ import { ProductOptionsModal, processGroupedOptions } from './posUtils';
  */
 
 interface Props { companyId: string; tableId: string; loadProducts: (companyId: string) => Promise<Product[]>; }
-interface TableState { tabId: string | null; items: any[]; rounds: SalonRound[]; calls: SalonCall['type'][]; }
-const EMPTY: TableState = { tabId: null, items: [], rounds: [], calls: [] };
+interface TableState { tabId: string | null; customerName: string; items: any[]; rounds: SalonRound[]; calls: SalonCall['type'][]; }
+const EMPTY: TableState = { tabId: null, customerName: '', items: [], rounds: [], calls: [] };
 
 const Message: React.FC<{ title: string; text: string; onRetry?: () => void }> = ({ title, text, onRetry }) => (
     <div className="min-h-screen flex flex-col items-center justify-center bg-white p-8 text-center">
@@ -36,6 +37,10 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
     const [drawer, setDrawer] = useState(false); // painel em telas estreitas
     const [sending, setSending] = useState(false);
     const [sent, setSent] = useState(false);
+    const [name, setName] = useState('');
+    const [askName, setAskName] = useState(false);
+    const [saver, setSaver] = useState<ScreensaverConfig | null>(null);
+    useWakeLock();
     const draft = useRoundDraft(`@Mesa:draft:${tableId}`);
     const { availability, refresh: refreshStock } = useStockAvailability(companyId);
     const lastTab = useRef<string | null>(null);
@@ -51,12 +56,15 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
             if (c.error || t.error) throw c.error || t.error;
             if (!c.data || !t.data) { setStatus('notfound'); return; }
             setCompany(c.data); setTable(t.data); setProducts(p.filter(x => x.isAvailable)); setStatus('ready');
+            const s = await loadScreensaver(companyId);
+            // Compara antes de trocar para não reiniciar a contagem de tempo parado
+            if (!s.error) setSaver(prev => JSON.stringify(prev) === JSON.stringify(s.data) ? prev : s.data as ScreensaverConfig | null);
         } catch { setStatus(prev => prev === 'ready' ? prev : 'error'); }
     }, [companyId, tableId, loadProducts]);
 
     const loadTable = useCallback(async () => {
         const [tab, calls] = await Promise.all([
-            supabase.from('salon_tabs').select('id').eq('tableId', tableId).eq('status', 'open').limit(1),
+            supabase.from('salon_tabs').select('id, customerName').eq('tableId', tableId).eq('status', 'open').limit(1),
             supabase.from('salon_calls').select('type').eq('tableId', tableId).is('resolvedAt', null),
         ]);
         if (tab.error) return; // sem internet: mantém o que está na tela
@@ -71,9 +79,9 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
             items = i.data || []; rounds = (r.data || []) as SalonRound[];
         }
         // Conta fechada: o próximo cliente começa do zero
-        if (lastTab.current && lastTab.current !== tabId) { draft.clear(); setPanel('order'); setDrawer(false); setPicking(null); setSent(false); }
+        if (lastTab.current && lastTab.current !== tabId) { draft.clear(); setPanel('order'); setDrawer(false); setPicking(null); setSent(false); setName(''); setAskName(false); }
         lastTab.current = tabId;
-        setState({ tabId, items, rounds, calls: (calls.data || []).map((c: any) => c.type) });
+        setState({ tabId, customerName: tab.data?.[0]?.customerName || '', items, rounds, calls: (calls.data || []).map((c: any) => c.type) });
     }, [tableId, draft.clear]);
 
     useEffect(() => {
@@ -106,12 +114,26 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
         setSent(false);
     };
 
+    /** Grava o nome na comanda antes do pedido, para a cozinha já receber com ele. */
+    const saveName = async (customerName: string) => {
+        const setOnOpenTab = () => supabase.from('salon_tabs').update({ customerName }).eq('tableId', tableId).eq('status', 'open');
+        if (state.tabId) { await setOnOpenTab(); return; }
+        const { data } = await supabase.from('salon_tabs').select('id').eq('tableId', tableId).eq('status', 'open').limit(1);
+        if (data?.length) { await setOnOpenTab(); return; }
+        const { error } = await supabase.from('salon_tabs').insert({
+            id: newId('tab'), companyId, tableId, tableNumber: table?.number, status: 'open', customerName, openedAt: new Date().toISOString(),
+        });
+        if (error) await setOnOpenTab(); // o garçom abriu a mesa neste instante
+    };
+
     const send = async () => {
         if (sending || draft.items.length === 0) return;
         const short = overLimit(draft.items);
         if (short) { alert(`Quantidade indisponível: ${products.find(p => p.id === short)?.name || 'produto'}. Ajuste o pedido.`); return; }
+        if (!state.customerName && !name.trim()) { setAskName(true); document.getElementById('table-customer')?.focus(); return; }
         setSending(true);
         try {
+            if (!state.customerName) await saveName(name.trim());
             lastTab.current = await draft.send({ companyId, tableId, tabId: null, source: 'tablet' });
             setSent(true);
         } catch (e: any) {
@@ -160,7 +182,20 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
                         ))}
                     </div>
                     {draft.items.length > 0 && (
-                        <div className="p-4 border-t border-gray-200 shrink-0">
+                        <div className="p-4 border-t border-gray-200 shrink-0 space-y-3">
+                            {!state.customerName && (
+                                <div>
+                                    <label htmlFor="table-customer" className="block font-bold text-gray-800 mb-1">Seu nome</label>
+                                    <input id="table-customer" value={name} autoComplete="off" onChange={e => { setName(e.target.value.slice(0, 40)); setAskName(false); }} placeholder="Para chamarmos quando ficar pronto"
+                                        className={`w-full border rounded-lg px-3 py-3 text-base outline-none select-text focus:border-red-500 ${askName ? 'border-red-600' : 'border-gray-300'}`} />
+                                    {askName && <p role="alert" className="mt-1 text-sm font-bold text-red-600">Digite seu nome para enviar o pedido.</p>}
+                                </div>
+                            )}
+                            <div>
+                                <label htmlFor="table-note" className="block font-bold text-gray-800 mb-1">Observação do pedido (opcional)</label>
+                                <textarea id="table-note" value={draft.note} rows={2} onChange={e => draft.setNote(e.target.value.slice(0, 200))} placeholder="Ex: trazer as bebidas primeiro"
+                                    className="w-full border border-gray-300 rounded-lg px-3 py-2 text-base outline-none resize-none select-text focus:border-red-500" />
+                            </div>
                             <button onClick={send} disabled={sending} className="w-full py-5 rounded-xl bg-red-600 text-white text-lg font-black flex items-center justify-center gap-3 disabled:opacity-60">
                                 {sending ? <Loader2 className="w-6 h-6 animate-spin" /> : <Send className="w-6 h-6" />} Enviar pedido ({money(draft.total)})
                             </button>
@@ -174,7 +209,8 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
                         {state.rounds.filter(r => r.status !== 'cancelled').map(r => (
                             <div key={r.id} className="border border-gray-200 rounded-xl p-3">
                                 <p className="flex justify-between text-sm font-bold text-gray-600 mb-2"><span>{r.number}º pedido</span><span className={r.status === 'ready' ? 'text-green-700' : ''}>{ROUND_LABEL[r.status]}</span></p>
-                                {r.items.map((i: any) => <p key={i.id} className="flex justify-between gap-3 text-gray-900"><span>{i.quantity}x {i.productName}</span><span className="font-bold whitespace-nowrap">{money(i.price * i.quantity)}</span></p>)}
+                                {r.note && <p className="text-sm font-bold text-amber-800 mb-1">Obs: {r.note}</p>}
+                                {r.items.map((i: any) => <p key={i.id} className="flex justify-between gap-3 text-gray-900"><span>{i.quantity}x {i.productName}{i.note && <span className="block text-sm font-bold text-amber-800">Obs: {i.note}</span>}</span><span className="font-bold whitespace-nowrap">{money(i.price * i.quantity)}</span></p>)}
                             </div>
                         ))}
                         {state.items.filter(i => !i.roundId).map(i => <p key={i.id} className="flex justify-between gap-3 text-gray-900"><span>{i.quantity}x {i.productName}</span><span className="font-bold whitespace-nowrap">{money(i.price * i.quantity)}</span></p>)}
@@ -197,7 +233,7 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
                 <div className="flex items-center gap-3 min-w-0">
                     {company.logo && <img src={company.logo} alt="" className="w-12 h-12 rounded-full object-cover shrink-0" />}
                     <div className="min-w-0">
-                        <h1 className="text-xl font-black text-gray-900 truncate leading-tight">Mesa {table?.number}</h1>
+                        <h1 className="text-xl font-black text-gray-900 truncate leading-tight">Mesa {table?.number}{state.customerName ? `, ${state.customerName}` : ''}</h1>
                         <p className="text-sm text-gray-600 truncate">{company.name}{prepTimeLabel(company) ? `, preparo em ${prepTimeLabel(company)}` : ''}</p>
                     </div>
                 </div>
@@ -239,6 +275,7 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
             )}
             {drawer && <div className="lg:hidden fixed inset-0 z-40 bg-white flex flex-col">{sidePanel}</div>}
             {picking && <ProductOptionsModal product={picking} max={Math.max(1, sellLimit(availability, picking.id))} onClose={() => setPicking(null)} onConfirm={(options, quantity, note) => add(picking, options, quantity, note)} />}
+            <Screensaver config={saver} />
         </div>
     );
 };

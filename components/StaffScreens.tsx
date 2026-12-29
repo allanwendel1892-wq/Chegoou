@@ -3,7 +3,7 @@ import { Bike, Check, ChefHat, Clock, Play, StickyNote, Store, Utensils } from '
 import { Company, Order } from '../types';
 import { SalonRound, isRound, prepTimeMinutes, roundToOrder, useSalonRounds } from '../services/salonService';
 import { notifyStatusChange } from '../services/notifyService';
-import { chime } from './posUtils';
+import { chime, useWakeLock } from './posUtils';
 import CallAlerts from './CallAlerts';
 
 /**
@@ -17,17 +17,7 @@ interface ScreenProps { company: Company; orders: Order[]; updateOrderStatus: (i
 /** Um toque inicial libera o som no navegador, entra em tela cheia e impede a tela de apagar. */
 const StartGate: React.FC<{ title: string; text: string; children: React.ReactNode }> = ({ title, text, children }) => {
     const [started, setStarted] = useState(false);
-    useEffect(() => {
-        if (!started) return;
-        let lock: any;
-        const keepAwake = async () => {
-            if (document.visibilityState !== 'visible') return;
-            try { lock = await (navigator as any).wakeLock?.request('screen'); } catch { /* aparelho sem suporte */ }
-        };
-        keepAwake();
-        document.addEventListener('visibilitychange', keepAwake);
-        return () => { document.removeEventListener('visibilitychange', keepAwake); lock?.release?.(); };
-    }, [started]);
+    useWakeLock(started);
 
     if (started) return <>{children}</>;
     return (
@@ -67,6 +57,9 @@ const useChimeOnNew = (ids: string[]) => {
 
 const isDelivery = (o: Order) => !isRound(o) && !/pickup|retirada/i.test(o.deliveryMethod || '');
 const ticketName = (o: Order) => isRound(o) ? `Mesa ${(o as any).tableNumber}` : `#${o.id.slice(-4)}`;
+/** Nome do cliente sem complementos entre parênteses. Vazio quando não foi informado. */
+const customerName = (o: Order) => String(isRound(o) ? (o as any).tableCustomer : o.customerName || '').replace(/\(.*?\)/g, '').trim();
+const orderNotes = (o: Order): string[] => [(o as any).customerNotes, o.observacoes].filter(Boolean);
 
 /** Opções do item, uma por linha, com a fração dos sabores ("1/2 Calabresa"). */
 const optionLines = (item: any): { group: string; name: string }[] => {
@@ -127,8 +120,12 @@ const KitchenBoard: React.FC<ScreenProps> = ({ company, orders, updateOrderStatu
                     <h2 className="font-black text-lg whitespace-nowrap">{pending.length} {pending.length === 1 ? 'pedido novo' : 'pedidos novos'}</h2>
                     {pending.map(o => (
                         <button key={o.id} onClick={() => move(o, 'preparing')} className="shrink-0 bg-white text-gray-900 rounded-xl px-4 py-2 text-left hover:bg-gray-100">
-                            <span className="block font-black">{ticketName(o)}</span>
-                            <span className="block text-sm font-bold text-red-700">Iniciar preparo</span>
+                            <span className="block text-xl font-black leading-tight">{customerName(o) || ticketName(o)}</span>
+                            {customerName(o) && <span className="block text-sm font-bold text-gray-600">{ticketName(o)}</span>}
+                            {[...orderNotes(o), ...(Array.isArray(o.items) ? o.items : []).map((i: any) => i.note || i.observation).filter(Boolean)].map((n, i) => (
+                                <span key={i} className="block max-w-xs mt-1 bg-amber-300 rounded px-2 py-0.5 text-sm font-bold break-words">{n}</span>
+                            ))}
+                            <span className="block text-sm font-bold text-red-700 mt-1">Iniciar preparo</span>
                         </button>
                     ))}
                 </section>
@@ -144,14 +141,16 @@ const KitchenBoard: React.FC<ScreenProps> = ({ company, orders, updateOrderStatu
                         const minutes = Math.max(0, Math.floor((now - o.timestamp.getTime()) / 60000));
                         const late = minutes >= limit;
                         const soon = !late && minutes >= limit * 0.7;
-                        const notes = [(o as any).customerNotes, o.observacoes].filter(Boolean);
+                        const notes = orderNotes(o);
+                        const name = customerName(o);
                         const complete = done.length === items.length;
                         return (
                             <article key={o.id} className="bg-white text-gray-900 rounded-2xl overflow-hidden flex flex-col">
                                 <div className={`px-4 py-3 flex items-center justify-between gap-2 ${late ? 'bg-red-600 text-white' : soon ? 'bg-orange-400' : 'bg-gray-200'}`}>
                                     <div className="min-w-0">
-                                        <h2 className="text-3xl font-black leading-none">{ticketName(o)}</h2>
-                                        <p className="text-base font-bold mt-1 flex items-center gap-1.5 truncate">
+                                        <h2 className="text-3xl font-black leading-tight break-words">{name || ticketName(o)}</h2>
+                                        <p className="text-base font-bold mt-1 flex flex-wrap items-center gap-x-1.5">
+                                            {name && <span className="mr-1">{ticketName(o)}</span>}
                                             {isRound(o) ? <><Utensils className="w-4 h-4 shrink-0" /> {(o as any).roundNumber}º pedido</> : isDelivery(o) ? <><Bike className="w-4 h-4 shrink-0" /> Entrega</> : <><Store className="w-4 h-4 shrink-0" /> Retirada</>}
                                         </p>
                                     </div>
@@ -210,7 +209,7 @@ const PanelBoard: React.FC<Omit<ScreenProps, 'updateOrderStatus'>> = ({ company,
     useChimeOnNew(ready.map(o => o.id));
 
     // Só senha e primeiro nome: a tela fica à vista de todos
-    const firstName = (o: Order) => isRound(o) ? '' : (o.customerName || '').replace(/\(.*\)/, '').trim().split(' ')[0];
+    const firstName = (o: Order) => customerName(o).split(' ')[0];
     const toggleDelivery = () => setShowDelivery(v => { try { localStorage.setItem('@Painel:entregas', v ? '0' : '1'); } catch { /* ignora */ } return !v; });
 
     return (
@@ -230,7 +229,7 @@ const PanelBoard: React.FC<Omit<ScreenProps, 'updateOrderStatus'>> = ({ company,
                     <h2 className="px-8 py-5 text-[clamp(1.5rem,3.5vw,3.5rem)] font-black text-gray-700 leading-none">Em preparo</h2>
                     <div className="flex-1 min-h-0 overflow-y-auto px-8 pb-6 grid grid-cols-1 lg:grid-cols-2 gap-4 content-start">
                         {preparing.map(o => (
-                            <p key={o.id} className="text-[clamp(1.5rem,3vw,3.25rem)] font-black text-gray-800 leading-tight">{ticketName(o)}<span className="block text-[clamp(1rem,1.4vw,1.5rem)] font-bold text-gray-600 truncate">{firstName(o)}</span></p>
+                            <p key={o.id} className="text-[clamp(1.5rem,3vw,3.25rem)] font-black text-gray-800 leading-tight break-words">{firstName(o) || ticketName(o)}{firstName(o) && <span className="block text-[clamp(1rem,1.4vw,1.5rem)] font-bold text-gray-600">{ticketName(o)}</span>}</p>
                         ))}
                     </div>
                 </section>
@@ -238,7 +237,7 @@ const PanelBoard: React.FC<Omit<ScreenProps, 'updateOrderStatus'>> = ({ company,
                     <h2 className="px-8 py-5 text-[clamp(1.5rem,3.5vw,3.5rem)] font-black leading-none">Pronto</h2>
                     <div className="flex-1 min-h-0 overflow-y-auto px-8 pb-6 grid grid-cols-1 lg:grid-cols-2 gap-4 content-start">
                         {ready.map(o => (
-                            <p key={o.id} className="bg-white text-green-800 rounded-2xl px-5 py-4 text-[clamp(1.75rem,3.75vw,4rem)] font-black leading-tight">{ticketName(o)}<span className="block text-[clamp(1rem,1.4vw,1.5rem)] font-bold text-gray-700 truncate">{firstName(o)}</span></p>
+                            <p key={o.id} className="bg-white text-green-800 rounded-2xl px-5 py-4 text-[clamp(1.75rem,3.75vw,4rem)] font-black leading-tight break-words">{firstName(o) || ticketName(o)}{firstName(o) && <span className="block text-[clamp(1rem,1.4vw,1.5rem)] font-bold text-gray-700">{ticketName(o)}</span>}</p>
                         ))}
                     </div>
                 </section>

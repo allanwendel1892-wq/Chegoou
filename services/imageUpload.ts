@@ -25,10 +25,10 @@ const JPEG_QUALITY = 0.75;
  * Redimensiona e comprime a imagem no navegador antes do upload,
  * evitando subir fotos de 4-8 MB direto da câmera do celular.
  */
-async function compressImage(file: Blob): Promise<Blob> {
+async function compressImage(file: Blob, maxWidth: number): Promise<Blob> {
     const bitmap = await createImageBitmap(file);
 
-    const scale = Math.min(1, MAX_WIDTH / bitmap.width);
+    const scale = Math.min(1, maxWidth / bitmap.width);
     const width = Math.round(bitmap.width * scale);
     const height = Math.round(bitmap.height * scale);
 
@@ -70,8 +70,9 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
  */
 export async function uploadImage(
     fileOrDataUrl: File | string,
-    bucket: 'products' | 'companies',
-    pathPrefix: string // ex: companyId, ou `${companyId}/${productId}`
+    bucket: 'products' | 'companies' | 'tablets',
+    pathPrefix: string, // ex: companyId, ou `${companyId}/${productId}`
+    maxWidth = MAX_WIDTH
 ): Promise<string> {
     // Se já é uma URL http(s) (imagem não foi alterada), não há nada pra subir.
     if (typeof fileOrDataUrl === 'string' && /^https?:\/\//.test(fileOrDataUrl)) {
@@ -82,7 +83,7 @@ export async function uploadImage(
         ? await dataUrlToBlob(fileOrDataUrl)
         : fileOrDataUrl;
 
-    const compressed = await compressImage(source);
+    const compressed = await compressImage(source, maxWidth);
     const fileName = `${pathPrefix}-${Date.now()}.jpg`;
 
     const { error: uploadError } = await supabase.storage
