@@ -18,6 +18,7 @@ import {
   CartesianGrid, Tooltip, Legend, PieChart, Pie, Cell,
 } from 'recharts';
 import { supabase } from '../services/supabaseClient';
+import TeamTimes from './TeamTimes';
 
 /* ============================== CONFIG ============================== */
 
@@ -28,6 +29,7 @@ const DIAS_SEMANA = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
 
 interface DashboardViewProps {
   companyId: string;
+  managerPin: string;
 }
 
 /* ============================== HELPERS ============================== */
@@ -313,17 +315,18 @@ function getRange(p: string, today: string): { start: string | null; end: string
 
 /* ============================== COMPONENTE ============================== */
 
-type Tab = 'resumo' | 'produtos' | 'horarios' | 'bairros' | 'clientes';
+type Tab = 'resumo' | 'tempos' | 'produtos' | 'horarios' | 'bairros' | 'clientes';
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: 'resumo', label: 'Resumo & Tendência', icon: Activity },
+  { id: 'tempos', label: 'Cozinha x Entrega', icon: Bike },
   { id: 'produtos', label: 'Produtos & Sabores', icon: Package },
   { id: 'horarios', label: 'Horários de Pico', icon: Clock },
   { id: 'bairros', label: 'Bairros', icon: MapPin },
   { id: 'clientes', label: 'Clientes', icon: Users },
 ];
 
-const DashboardView: React.FC<DashboardViewProps> = ({ companyId }) => {
+const DashboardView: React.FC<DashboardViewProps> = ({ companyId, managerPin }) => {
   const [rawOrders, setRawOrders] = useState<any[]>([]);
   const [rawUsers, setRawUsers] = useState<any[]>([]);
   const [usersWarning, setUsersWarning] = useState('');
@@ -401,7 +404,7 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId }) => {
           name: String(o.customerName ?? '').trim(),
           phoneRaw: String(o.customerPhone ?? ''),
           pKey: phoneKey(o.customerPhone),
-          prepMin: method === 'delivery' && String(o.status ?? '').toLowerCase() === 'delivered' ? calcPrep(o.readyAt, d) : null,
+          prepMin: method === 'delivery' && String(o.status ?? '').toLowerCase() === 'delivered' ? calcPrep(o.completedAt || o.readyAt, d) : null,
         };
       })
       .filter((o): o is POrder => o !== null);
@@ -726,12 +729,12 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId }) => {
             <div className="p-2 bg-red-50 rounded-lg"><Activity className="w-6 h-6 text-red-600" /></div>
             <div>
               <h2 className="text-2xl font-bold text-gray-800">Painel Analítico</h2>
-              <p className="text-xs text-gray-500">
+              <p className={`text-xs text-gray-500 ${tab === 'tempos' ? 'hidden' : ''}`}>
                 {range.start ? `${fmtDate(range.start)} a ${fmtDate(range.end)}` : 'Todo o histórico'} · {num(cur.count)} pedidos válidos
               </p>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-3">
+          <div className={`flex-wrap items-center gap-3 ${tab === 'tempos' ? 'hidden' : 'flex'}`}>
             <Filter className="w-4 h-4 text-gray-400" />
             <Select value={periodo} onChange={setPeriodo} icon={Calendar}>
               {PERIODOS.map(p => <option key={p.v} value={p.v}>{p.l}</option>)}
@@ -765,6 +768,8 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId }) => {
           ))}
         </div>
       </div>
+
+      {tab === 'tempos' && <TeamTimes companyId={companyId} managerPin={managerPin} />}
 
       {/* ============ RESUMO ============ */}
       {tab === 'resumo' && (

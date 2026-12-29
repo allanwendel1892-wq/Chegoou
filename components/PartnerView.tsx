@@ -4,10 +4,11 @@ import { enhanceProductImage } from '../services/geminiService';
 import { Plus, Image as ImageIcon, Sparkles, Clock, MapPin, Truck, Check, X, GripVertical, Settings2, ChefHat, Utensils, DollarSign, Store, Calendar, Upload, Save, Disc, Trash2, LogOut, Layers, ChevronDown, ChevronUp, MessageCircle, Send, ArrowLeft, Edit, Loader2, Navigation, MousePointer2, Map as MapIcon, Crosshair, CheckCircle, Camera, AlertTriangle, Wand2, ShoppingBag, Bike, Wallet, XCircle, ArrowRight, Lock, Unlock, Banknote, AlertCircle, Info, MessageSquare, CreditCard, Printer, TrendingUp, Copy, Link2, StickyNote, QrCode, Tag } from 'lucide-react';
 import { printOrderLabel } from '../services/labelService';
 import { notifyCustomerWhatsApp, notifyStatusChange } from '../services/notifyService';
-import { SalonRound, isRound, roundToOrder, useSalonRounds } from '../services/salonService';
+import { SalonRound, isRound, prepTimeMinutes, roundToOrder, useSalonRounds } from '../services/salonService';
 import CashierView, { CashierPinSettings } from './CashierView';
 import CallAlerts from './CallAlerts';
 import { ScreensaverSettings } from './Screensaver';
+import { average, formatMinutes, suggestPrepTime, useTodayTimes } from '../services/timesService';
 import somPedido from '../somPedido.mp3';
 import { uploadProductImage, uploadCompanyImage } from '../services/imageUpload';
 import DashboardView from './DashboardView';
@@ -55,25 +56,6 @@ const COMPANY_CATEGORIES = [
     "Doces & Bolos", "Saudável", "Italiana", "Bebidas", "Padaria", 
     "Sorvetes", "Carnes", "Mercado", "Asiática","Combos",
 ];
-// --- TEMPO MÉDIO (pedido -> pronto) ---
-const FUSO = 'America/Fortaleza';
-const MAX_PREP_MIN = 360; // descarta outliers (pedido agendado/esquecido aberto)
-
-const dayKeyLocal = (d: Date) => d.toLocaleDateString('en-CA', { timeZone: FUSO });
-
-const getPrepMinutes = (o: Order, readyIso?: string | null): number | null => {
-    const ready = readyIso || (o as any).readyAt;
-    if (!ready) return null;
-    const min = (new Date(ready).getTime() - new Date(o.timestamp).getTime()) / 60000;
-    return min > 0 && min <= MAX_PREP_MIN ? min : null;
-};
-
-const formatMinutes = (m: number | null) => {
-    if (m === null) return '--';
-    const r = Math.round(m);
-    return r >= 60 ? `${Math.floor(r / 60)}h ${String(r % 60).padStart(2, '0')}min` : `${r} min`;
-};
-
 //BLOQUEIE OS MODULOS AQUI, PARA ACESSO RESTRITO
 const PROTECTED_VIEWS = [
     ViewState.DASHBOARD, 
@@ -1086,15 +1068,11 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   // para que as props do KanbanColumn não mudem de referência a cada render.
   const handleOpenChat = useCallback((orderId: string) => setActiveChatOrder(orderId), []);
   const handleSetEditingOrder = useCallback((order: Order) => { if (!isRound(order)) setEditingOrder(order); }, []);
-  // Cache local para o card/quadro atualizar na hora, antes do refresh dos pedidos
-  const [deliveredAtLocal, setDeliveredAtLocal] = useState<Record<string, string>>({});
-
   // Grava SEMPRE um novo timestamp em orders.readyAt quando o pedido vai para "Concluído" (delivered)
   // (sobrescreve a cada vez, quantas vezes for). A coluna readyAt guarda o horário de conclusão. O .eq('companyId') garante que só
   // atinge pedidos DESTE restaurante.
   const markOrderDelivered = useCallback(async (orderId: string) => {
       const iso = new Date().toISOString();
-      setDeliveredAtLocal(prev => ({ ...prev, [orderId]: iso }));
       const { error } = await supabase
           .from('orders')
           .update({ readyAt: iso })
@@ -1103,25 +1081,10 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       if (error) console.error('Erro ao gravar readyAt:', error);
   }, [company.id]);
 
-  // Tempo médio (pedido -> concluído) apenas de pedidos de ENTREGA concluídos HOJE, deste restaurante.
-  const avgPrepToday = useMemo(() => {
-      const today = dayKeyLocal(new Date());
-      const values: number[] = [];
-      orders.forEach(o => {
-          const oc = (o as any).companyId;
-          if (oc && oc !== company.id) return; // trava extra contra mistura entre restaurantes
-          if (o.status !== 'delivered') return; // só pedidos Concluídos
-          if (String(o.deliveryMethod ?? '').trim().toLowerCase() !== 'delivery') return; // só entrega
-          const readyIso = deliveredAtLocal[o.id] || (o as any).readyAt;
-          if (!readyIso || dayKeyLocal(new Date(readyIso)) !== today) return;
-          const m = getPrepMinutes(o, readyIso);
-          if (m !== null) values.push(m);
-      });
-      return {
-          avg: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null,
-          count: values.length,
-      };
-  }, [orders, deliveredAtLocal, company.id]);
+  // Tempos do dia de trabalho (5h às 5h), calculados no banco com todos os pedidos
+  const stageKey = useMemo(() => [...orders.map(o => o.id + o.status), ...rounds.map(r => r.id + r.status)].join(), [orders, rounds]);
+  const { times: todayTimes, status: timesStatus } = useTodayTimes(company.id, stageKey, view === ViewState.ORDERS);
+  const prepSuggestion = suggestPrepTime(todayTimes);
 
   const prevOrdersCount = useRef(orders.length);
   // Ref sincronizado com `orders`: permite que handleDragDropOrder acesse a lista mais
@@ -1998,8 +1961,8 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       setEstimativaInput(String((company as any).estimativaTempo ?? ''));
   }, [(company as any).estimativaTempo]);
 
-  const handleSaveEstimativa = async () => {
-      const value = estimativaInput.trim();
+  const handleSaveEstimativa = async (suggested?: number) => {
+      const value = suggested ? String(suggested) : estimativaInput.trim();
       setSavingEstimativa(true);
       try {
           const { error } = await supabase
@@ -2596,7 +2559,7 @@ delete updated.mapLink;
             
             {view === ViewState.DASHBOARD && (
                 <div className="space-y-8">
-                    <DashboardView companyId={company.id} />
+                    <DashboardView companyId={company.id} managerPin={company.adminPin || ''} />
                     
                     <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100">
                         <div className="flex justify-between items-center mb-6">
@@ -2944,7 +2907,7 @@ delete updated.mapLink;
                                          />
                                          <span className="text-xs text-gray-400 font-medium">min</span>
                                          <button
-                                             onClick={handleSaveEstimativa}
+                                             onClick={() => handleSaveEstimativa()}
                                              disabled={savingEstimativa}
                                              className={`px-3 py-1 rounded-lg text-xs font-bold text-white transition-colors flex items-center gap-1 disabled:opacity-50 ${estimativaSaved ? 'bg-green-600' : 'bg-gray-900 hover:bg-black'}`}
                                          >
@@ -2952,22 +2915,29 @@ delete updated.mapLink;
                                              {estimativaSaved ? 'Salvo' : 'Salvar'}
                                          </button>
                                      </div>
+                                     {prepSuggestion && prepSuggestion.minutes !== prepTimeMinutes(company, 0) && (
+                                         <button onClick={() => handleSaveEstimativa(prepSuggestion.minutes)} disabled={savingEstimativa} title={`Média da cozinha nos últimos ${prepSuggestion.count} pedidos prontos`}
+                                             className="mt-1.5 w-full px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold hover:bg-amber-200 disabled:opacity-50">
+                                             Usar sugestão: {prepSuggestion.minutes} min
+                                         </button>
+                                     )}
                                  </div>
                              </div>
-                             <div
-                                 className="px-4 py-2 bg-white rounded-lg border border-gray-200 flex items-center gap-3"
-                                 title="Média do tempo entre o pedido e o status Concluído, apenas pedidos de ENTREGA concluídos hoje neste restaurante"
-                             >
-                                 <div className="bg-purple-50 p-2 rounded-lg"><Clock className="w-5 h-5 text-purple-600" /></div>
-                                 <div>
-                                     <p className="text-[10px] font-bold text-gray-400 uppercase leading-none">Tempo médio hoje</p>
-                                     <p className="text-lg font-bold text-gray-900 leading-tight">
-                                         {formatMinutes(avgPrepToday.avg)}
-                                         <span className="text-xs font-medium text-gray-400 ml-1">
-                                             ({avgPrepToday.count} {avgPrepToday.count === 1 ? 'pedido' : 'pedidos'})
-                                         </span>
-                                     </p>
-                                 </div>
+                             <div className="px-4 py-2 bg-white rounded-lg border border-gray-200" title="Dia de trabalho das 5h às 5h">
+                                 <p className="text-xs font-bold text-gray-600 leading-none">Tempo médio hoje</p>
+                                 {timesStatus === 'nosql' ? <p className="text-xs font-bold text-amber-800 mt-1.5 max-w-[220px]">Falta executar o SQL dos tempos no banco</p> : (
+                                     <div className="flex gap-4 mt-1">
+                                         {([['kitchen', 'Cozinha', 'Do pedido até ficar pronto'], ['delivery', 'Entrega', 'De pronto até concluído'], ['total', 'Geral', 'Entrega até concluir; retirada e mesa até ficar pronto']] as const).map(([metric, label, hint]) => {
+                                             const a = average(todayTimes, metric);
+                                             return (
+                                                 <div key={metric} title={hint}>
+                                                     <p className="text-lg font-bold text-gray-900 leading-tight whitespace-nowrap">{formatMinutes(a.avg)}</p>
+                                                     <p className="text-xs text-gray-600 whitespace-nowrap">{label} ({a.count})</p>
+                                                 </div>
+                                             );
+                                         })}
+                                     </div>
+                                 )}
                              </div>
                              <div className="px-4 py-2 bg-white rounded-lg border border-gray-200 text-sm font-bold flex items-center gap-2">
                                  <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></span>
