@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { Order } from '../types';
-import { Search, Calendar, Store, MessageSquare, ShoppingBag, Printer, Loader2 } from 'lucide-react';
+import { Search, Calendar, Store, MessageSquare, ShoppingBag, Printer, Loader2, Utensils } from 'lucide-react';
+import OrderDetailModal, { originKind } from './OrderDetailModal';
 import { supabase } from '../services/supabaseClient';
 
 interface HistoryViewProps {
@@ -16,6 +17,7 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
   const [filterOrigin, setFilterOrigin] = useState<string>('all');
   const [startDate, setStartDate] = useState('');
   const [endDate, setEndDate] = useState('');
+  const [selectedOrder, setSelectedOrder] = useState<any | null>(null);
 
   // Busca independente: Traz o histórico completo do restaurante diretamente do banco
   useEffect(() => {
@@ -54,8 +56,9 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
             paymentMethod: item.payment_method || item.paymentMethod || '',
             changeFor: item.change_for ? Number(item.change_for) : undefined,
             deliveryAddress: item.delivery_address || item.deliveryAddress,
-            observacoes: item.observacoes || item.notes || ''
-          }));
+            observacoes: item.observacoes || item.notes || '',
+            raw: item // linha completa do banco, para a tela de detalhes
+          } as any));
 
           setOrders(mappedOrders);
         }
@@ -80,12 +83,8 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
       const matchesSearch = !query || name.includes(query) || phone.includes(query) || idStr.includes(query);
       const matchesStatus = filterStatus === 'all' || order.status === filterStatus;
       
-      const isWhatsapp = order.origin?.toLowerCase() === 'whatsapp';
-      const isPDV = order.origin?.toLowerCase() === 'pdv';
-      const matchesOrigin = filterOrigin === 'all' 
-                            || (filterOrigin === 'whatsapp' && isWhatsapp)
-                            || (filterOrigin === 'pdv' && isPDV)
-                            || (filterOrigin === 'app' && !isWhatsapp && !isPDV);
+      const origin = originKind(order.origin);
+      const matchesOrigin = filterOrigin === 'all' || filterOrigin === origin;
 
       let matchesDate = true;
       if (startDate || endDate) {
@@ -209,6 +208,7 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
             <option value="all">Origem: Todas</option>
             <option value="app">App</option>
             <option value="pdv">Balcão</option>
+            <option value="mesa">Mesa</option>
             <option value="whatsapp">WhatsApp</option>
           </select>
         </div>
@@ -237,7 +237,7 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
                 </tr>
               ) : (
                 filteredOrders.map(order => (
-                  <tr key={order.id} className="hover:bg-gray-50/80 transition-colors print:break-inside-avoid">
+                  <tr key={order.id} onClick={() => setSelectedOrder((order as any).raw)} title="Ver pedido completo" className="hover:bg-red-50/40 cursor-pointer transition-colors print:break-inside-avoid">
                     <td className="p-3 text-xs font-medium text-gray-600 whitespace-nowrap">
                       {new Date(order.timestamp).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}
                     </td>
@@ -251,9 +251,11 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
                       </div>
                     </td>
                     <td className="p-3">
-                      {order.origin === 'pdv' ? (
+                      {originKind(order.origin) === 'pdv' ? (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-purple-50 text-purple-700 rounded text-[11px] font-bold border border-purple-100"><Store className="w-3 h-3 print:hidden"/> Balcão</span>
-                      ) : order.origin?.toLowerCase() === 'whatsapp' ? (
+                      ) : originKind(order.origin) === 'mesa' ? (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-amber-50 text-amber-700 rounded text-[11px] font-bold border border-amber-100"><Utensils className="w-3 h-3 print:hidden"/> Mesa</span>
+                      ) : originKind(order.origin) === 'whatsapp' ? (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-green-50 text-green-700 rounded text-[11px] font-bold border border-green-100"><MessageSquare className="w-3 h-3 print:hidden"/> Whats</span>
                       ) : (
                         <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-blue-50 text-blue-700 rounded text-[11px] font-bold border border-blue-100"><ShoppingBag className="w-3 h-3 print:hidden"/> App</span>
@@ -278,6 +280,8 @@ const HistoryView: React.FC<HistoryViewProps> = ({ companyId }) => {
           </table>
         </div>
       </div>
+
+      {selectedOrder && <OrderDetailModal order={selectedOrder} onClose={() => setSelectedOrder(null)} />}
     </div>
   );
 };

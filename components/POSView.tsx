@@ -581,17 +581,16 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
             {selectedProduct && (
                 <div className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 backdrop-blur-sm p-0 sm:p-4">
                     <div className="bg-white w-full sm:max-w-md rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[90vh] animate-slide-up sm:animate-scale-in">
-                        <div className="relative h-48 bg-gray-100 shrink-0">
-                            <img src={selectedProduct.image} className="w-full h-full object-cover" />
-                            <button onClick={() => setSelectedProduct(null)} className="absolute top-4 right-4 bg-black/50 text-white p-2 rounded-full hover:bg-black/70 backdrop-blur-md">
+                        {/* Sem foto no PDV: o caixa precisa ver as opções logo de cara */}
+                        <div className="p-5 border-b border-gray-100 shrink-0 bg-white flex justify-between items-start gap-4">
+                            <div className="min-w-0">
+                                <h2 className="text-xl font-black text-gray-900 leading-tight">{selectedProduct.name}</h2>
+                                {selectedProduct.description && <p className="text-sm text-gray-500 mt-1 line-clamp-2">{selectedProduct.description}</p>}
+                                <p className="text-lg font-bold text-red-600 mt-2">R$ {selectedProduct.price.toFixed(2)}</p>
+                            </div>
+                            <button onClick={() => setSelectedProduct(null)} className="p-2 bg-gray-100 hover:bg-gray-200 rounded-full shrink-0">
                                 <X className="w-5 h-5"/>
                             </button>
-                        </div>
-                        
-                        <div className="p-5 border-b border-gray-100 shrink-0 bg-white">
-                            <h2 className="text-xl font-black text-gray-900 leading-tight">{selectedProduct.name}</h2>
-                            <p className="text-sm text-gray-500 mt-1 line-clamp-2">{selectedProduct.description}</p>
-                            <p className="text-lg font-bold text-red-600 mt-2">R$ {selectedProduct.price.toFixed(2)}</p>
                         </div>
 
                         <div className="flex-1 overflow-y-auto p-5 bg-gray-50 space-y-5">

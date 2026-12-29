@@ -23,16 +23,7 @@ import CashFlowView from './CashFlowView';
 import InventoryView from './InventoryView';
 import ProductStockSection from './ProductStockSection';
 import { ProductStockForm, blankStockForm, buildStockArgs, formatQty, loadStockForm, saveStockForm, useStockAvailability } from '../services/stockService';
-import {
-    PrintConfig,
-    PrintTarget,
-    loadPrintConfig,
-    savePrintConfig,
-    listPrinters,
-    printToConfiguredPrinters,
-    hasAnyPrinterConfigured,
-    printViaBrowser,
-} from '../services/printService';
+import { printViaBrowser } from '../services/printService';
 
 interface PartnerViewProps {
   company: Company;
@@ -1012,31 +1003,6 @@ const PartnerView: React.FC<PartnerViewProps> = ({
 
   const [autoPrintEnabled, setAutoPrintEnabled] = useState(false);
 
-  // --- IMPRESSORAS (Cozinha / Caixa) via QZ Tray ---
-  const [printConfig, setPrintConfig] = useState<PrintConfig>(() => loadPrintConfig());
-  const [availablePrinters, setAvailablePrinters] = useState<string[]>([]);
-  const [loadingPrinters, setLoadingPrinters] = useState(false);
-  const [printerError, setPrinterError] = useState('');
-
-  const updatePrintRoute = (target: PrintTarget, patch: Partial<PrintConfig['cashier']>) => {
-      setPrintConfig(prev => {
-          const next = { ...prev, [target]: { ...prev[target], ...patch } };
-          savePrintConfig(next);
-          return next;
-      });
-  };
-
-  const handleDetectPrinters = async () => {
-      setLoadingPrinters(true);
-      setPrinterError('');
-      try {
-          setAvailablePrinters(await listPrinters());
-      } catch (e: any) {
-          setPrinterError('Não foi possível conectar ao QZ Tray. Verifique se ele está instalado e aberto neste computador.');
-      } finally {
-          setLoadingPrinters(false);
-      }
-  };
   // Agrupa os pedidos por status UMA ÚNICA VEZ por render de `orders`, em vez de rodar
   // `orders.filter(...)` inline em cada KanbanColumn (o que gerava uma nova referência de
   // array a cada render do PartnerView e quebrava a memoização das colunas).
@@ -1050,9 +1016,18 @@ const PartnerView: React.FC<PartnerViewProps> = ({
   autoPrintRef.current = autoPrintEnabled;
   const printRef = useRef<((order: Order) => void) | null>(null);
 
+  // Pedidos (e rodadas de mesa) vistos em andamento desde que esta tela abriu.
+  // Concluído/Cancelado só aparece se o pedido terminou com a tela aberta: ao atualizar
+  // a página a lista zera e os encerrados somem, igual para mesa, delivery, balcão e WhatsApp.
+  const seenActiveRef = useRef<Set<string>>(new Set());
+
   const groupedOrders = useMemo(() => {
       // A venda gerada ao fechar a conta (origin 'salon') não vai ao Kanban: quem aparece são as rodadas da mesa
-      const list = [...orders.filter(o => o.origin?.toLowerCase() !== 'salon'), ...rounds.map(roundToOrder)]
+      const all = [...orders.filter(o => o.origin?.toLowerCase() !== 'salon'), ...rounds.map(roundToOrder)];
+      const seen = seenActiveRef.current;
+      all.forEach(o => { if (o.status !== 'delivered' && o.status !== 'cancelled') seen.add(o.id); });
+      const list = all
+          .filter(o => (o.status !== 'delivered' && o.status !== 'cancelled') || seen.has(o.id))
           .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
       return {
           waiting_payment: list.filter(o => o.status === 'waiting_payment'),
@@ -1487,33 +1462,8 @@ const PartnerView: React.FC<PartnerViewProps> = ({
           </html>
        `;
 
-      // Via da COZINHA: mesmo pedido, sem valores (.price oculto) e com faixa de identificação
-      const kitchenHtml = htmlContent
-          .replace('</style>', '.price { display: none !important; }</style>')
-          .replace('<div class="center">', '<div class="center"><h2 style="border: 3px solid #000; padding: 4px; margin: 0 0 8px 0;">*** COZINHA ***</h2>');
-
-      // Via do CAIXA: pedido completo, com valores
-      const cashierHtml = htmlContent.replace('<div class="center">', '<div class="center"><h3 style="margin: 0 0 6px 0;">VIA DO CAIXA</h3>');
-
-      const config = loadPrintConfig();
-
-      if (!hasAnyPrinterConfigured(config)) {
-          // Nenhuma impressora configurada: mantém o comportamento antigo
-          printViaBrowser(htmlContent);
-          return;
-      }
-
-      // Envia para as impressoras configuradas ao mesmo tempo
-      printToConfiguredPrinters(config, [
-          { target: 'cashier', html: cashierHtml },
-          { target: 'kitchen', html: kitchenHtml },
-      ]).then(failures => {
-          if (failures.length > 0) {
-              const names = failures.map(f => (f.target === 'kitchen' ? 'Cozinha' : 'Caixa')).join(' e ');
-              console.error('Falha de impressão:', failures);
-              alert(`Não foi possível imprimir em: ${names}.\n\nVerifique se o QZ Tray está aberto e se a impressora está ligada.`);
-          }
-      });
+      // A comanda automática é do agente de impressão; este botão imprime pela janela do navegador.
+      printViaBrowser(htmlContent);
   }, [products, company.name, localCompany]);
   printRef.current = handlePrintOrder;
 
@@ -3700,67 +3650,6 @@ delete updated.mapLink;
                                         ))}
                                     </div>
                                 )}
-                            </div>
-                        </div>
-
-                        <div className="border-t border-gray-100 pt-6">
-                            <h3 className="font-bold text-gray-800 mb-1 flex items-center gap-2">
-                                <Printer className="w-5 h-5 text-gray-500" /> Impressoras (Cozinha e Caixa)
-                            </h3>
-                            <p className="text-xs text-gray-500 mb-4 leading-relaxed">
-                                Configuração salva <strong>neste computador</strong>. Requer o app QZ Tray aberto (qz.io/download). A cozinha recebe a via sem valores; o caixa recebe a via completa. Sem nenhuma impressora ativa, o sistema usa a impressão normal do navegador.
-                            </p>
-
-                            <button
-                                onClick={handleDetectPrinters}
-                                disabled={loadingPrinters}
-                                className="mb-4 px-4 py-2 bg-gray-900 text-white rounded-lg text-sm font-bold hover:bg-black disabled:opacity-50 flex items-center gap-2"
-                            >
-                                {loadingPrinters ? <Loader2 className="w-4 h-4 animate-spin" /> : <Printer className="w-4 h-4" />}
-                                Detectar impressoras
-                            </button>
-                            {printerError && <p className="text-sm text-red-600 font-medium mb-3">{printerError}</p>}
-
-                            <div className="space-y-3">
-                                {([
-                                    { key: 'kitchen' as PrintTarget, label: 'Cozinha (sem valores)' },
-                                    { key: 'cashier' as PrintTarget, label: 'Caixa (via completa)' },
-                                ]).map(({ key, label }) => {
-                                    const route = printConfig[key];
-                                    const options = Array.from(new Set([...availablePrinters, ...(route.printerName ? [route.printerName] : [])]));
-                                    return (
-                                        <div key={key} className="bg-gray-50 border border-gray-200 rounded-xl p-4">
-                                            <label className="flex items-center gap-2 cursor-pointer mb-3">
-                                                <input
-                                                    type="checkbox"
-                                                    checked={route.enabled}
-                                                    onChange={e => updatePrintRoute(key, { enabled: e.target.checked })}
-                                                    className="w-4 h-4 text-red-600 rounded focus:ring-red-500"
-                                                />
-                                                <span className="text-sm font-bold text-gray-700">{label}</span>
-                                            </label>
-                                            <div className="grid grid-cols-[1fr_90px] gap-3">
-                                                <select
-                                                    value={route.printerName}
-                                                    onChange={e => updatePrintRoute(key, { printerName: e.target.value })}
-                                                    className="border border-gray-200 rounded-lg px-3 py-2 text-sm bg-white"
-                                                >
-                                                    <option value="">Selecione a impressora</option>
-                                                    {options.map(p => <option key={p} value={p}>{p}</option>)}
-                                                </select>
-                                                <input
-                                                    type="number"
-                                                    min={1}
-                                                    max={5}
-                                                    value={route.copies}
-                                                    onChange={e => updatePrintRoute(key, { copies: Math.max(1, parseInt(e.target.value) || 1) })}
-                                                    className="border border-gray-200 rounded-lg px-3 py-2 text-sm"
-                                                    title="Número de cópias"
-                                                />
-                                            </div>
-                                        </div>
-                                    );
-                                })}
                             </div>
                         </div>
 
