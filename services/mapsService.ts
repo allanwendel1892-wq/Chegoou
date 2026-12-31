@@ -76,3 +76,49 @@ export const useOrderLocations = (company: Company, orders: Order[]) => {
         run();
     }, [orders, tick]);
 };
+
+// ------------------------------------------------------------------ rotas
+export interface Point { lat: number; lng: number; }
+const inBrazil = (p: Point) => p.lat > -34 && p.lat < 6 && p.lng > -74 && p.lng < -28;
+const path = (points: Point[]) => points.map(p => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';');
+
+export const km = (a: Point, b: Point) => Math.hypot((a.lat - b.lat) * 110.57, (a.lng - b.lng) * 111.32 * Math.cos((a.lat + b.lat) / 2 * Math.PI / 180));
+/** Posição do pedido, ou null. Longe demais da loja é sinal de localização errada. */
+export const orderPoint = (o: Order, store: Point | null): Point | null => {
+    if (typeof o.deliveryLat !== 'number' || typeof o.deliveryLng !== 'number') return null;
+    const p = { lat: o.deliveryLat, lng: o.deliveryLng };
+    return inBrazil(p) && (!store || km(store, p) <= 40) ? p : null;
+};
+
+/** Minutos entre todos os pontos. Sem o serviço de rotas, estima pela distância em linha reta. */
+export const travelMinutes = async (points: Point[]): Promise<{ minutes: number[][]; exact: boolean }> => {
+    const estimate = points.map(a => points.map(b => km(a, b) * 1.4 / 25 * 60));
+    if (points.length < 2 || !MAPS_URL) return { minutes: estimate, exact: false };
+    try {
+        const res = await fetch(`${MAPS_URL}/table/v1/driving/${path(points)}`, { signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+        if (!res.ok || data.durations?.length !== points.length || data.durations.some((row: any) => row?.length !== points.length)) throw new Error(data.code || String(res.status));
+        return { minutes: data.durations.map((row: (number | null)[], i: number) => row.map((s, j) => s === null ? estimate[i][j] : s / 60)), exact: true };
+    } catch (e) { console.warn('Rotas indisponíveis, usando estimativa:', e); return { minutes: estimate, exact: false }; }
+};
+
+/** Desenho do caminho pelas ruas; sem o serviço, linhas retas. */
+export const routeLine = async (points: Point[]): Promise<[number, number][]> => {
+    const straight = points.map(p => [p.lng, p.lat] as [number, number]);
+    if (points.length < 2 || !MAPS_URL) return straight;
+    try {
+        const res = await fetch(`${MAPS_URL}/route/v1/driving/${path(points)}?overview=full&geometries=geojson`, { signal: AbortSignal.timeout(8000) });
+        const data = await res.json();
+        return data.routes?.[0]?.geometry?.coordinates || straight;
+    } catch { return straight; }
+};
+
+export const findAddress = async (city: string, a: any): Promise<Point | null> => {
+    if (!MAPS_URL || !city) return null;
+    try {
+        const params = new URLSearchParams({ cidade: city, bairro: a?.neighborhood || '', rua: a?.street || '', numero: String(a?.number || '') });
+        const res = await fetch(`${MAPS_URL}/geocode?${params}`, { signal: AbortSignal.timeout(15000) });
+        const body = res.status === 200 ? await res.json() : null;
+        return body?.status === 'ok' && body.precision !== 'bairro' ? { lat: body.lat, lng: body.lng } : null;
+    } catch { return null; }
+};

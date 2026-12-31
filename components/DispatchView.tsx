@@ -1,0 +1,271 @@
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, ArrowDown, ArrowUp, Bike, Crosshair, Loader2, MapPin, Route } from 'lucide-react';
+import { Company, Order } from '../types';
+import { supabase } from '../services/supabaseClient';
+import { isMissingSql } from '../services/salonService';
+import { notifyCustomerWhatsApp } from '../services/notifyService';
+import { Point, findAddress, isDeliveryOrder, orderPoint, routeLine, travelMinutes } from '../services/mapsService';
+import { MAX_ORDERS, Plan, simulate, suggestTrip } from '../services/dispatchPlan';
+import type { MapPin } from './RouteMap';
+
+const RouteMap = lazy(() => import('./RouteMap'));
+
+/** Fila de entregadores, sugestão de quem sai com quais pedidos e mapa. Regras em services/dispatchPlan.ts */
+
+export type ShiftStatus = 'available' | 'out' | 'returning' | 'off';
+export interface QueueCourier { id: string; name: string; status: ShiftStatus; queuedAt: string | null; lat: number | null; lng: number | null; positionAge: number | null; }
+interface Board { store: Point | null; couriers: QueueCourier[]; }
+
+const FRESH = 180; // segundos: mais velha que isso, a posição não serve para prever chegada
+const queuedMs = (o: Order) => Date.parse((o as any).queuedAt || '') || new Date(o.timestamp).getTime();
+const shortId = (o: Order) => '#' + o.id.slice(-4);
+const customer = (o: Order) => String(o.customerName || '').replace(/\(.*?\)/g, '').trim();
+const district = (o: Order) => o.deliveryAddress?.neighborhood || 'bairro não informado';
+const ago = (s: number) => s < 60 ? 'agora' : s < 3600 ? `há ${Math.floor(s / 60)} min` : `há ${Math.floor(s / 3600)} h`;
+
+export const useDispatchBoard = (companyId: string, secret: string, enabled: boolean) => {
+    const [board, setBoard] = useState<Board | null>(null);
+    const [error, setError] = useState<'nosql' | string | null>(null);
+    const load = useCallback(async () => {
+        const { data, error } = await supabase.rpc('dispatch_board', { p_company: companyId, p_secret: secret });
+        if (error) { setError(isMissingSql(error) ? 'nosql' : error.message); return; }
+        setBoard(data as Board); setError(null);
+    }, [companyId, secret]);
+    useEffect(() => {
+        if (!enabled) return;
+        load();
+        const t = setInterval(() => { if (document.visibilityState === 'visible') load(); }, 8000);
+        return () => clearInterval(t);
+    }, [load, enabled]);
+    return { board, error, reload: load };
+};
+
+const card = 'bg-white rounded-xl border border-gray-200';
+
+const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string }> = ({ company, orders, secret }) => {
+    const { board, error, reload } = useDispatchBoard(company.id, secret, true);
+    const [busy, setBusy] = useState(false);
+    const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+    const [courierId, setCourierId] = useState('');             // vazio = o próximo da fila
+    const [manual, setManual] = useState<string[] | null>(null); // null = usa a sugestão
+    const [travel, setTravel] = useState<{ key: string; ids: string[]; minutes: number[][]; exact: boolean } | null>(null);
+    const [eta, setEta] = useState<Record<string, number>>({});
+    const [line, setLine] = useState<[number, number][]>([]);
+    const [addressPoint, setAddressPoint] = useState<Point | null>(null);
+
+    const deliveries = useMemo(() => orders.filter(isDeliveryOrder), [orders]);
+    const ready = useMemo(() => deliveries.filter(o => o.status === 'ready' || o.status === 'waiting_courier').sort((a, b) => queuedMs(a) - queuedMs(b)), [deliveries]);
+    const cooking = deliveries.filter(o => o.status === 'preparing').length;
+
+    // Sem posição válida no cadastro, procura o endereço da loja
+    const needsStore = !!board && !board.store;
+    useEffect(() => { if (needsStore) findAddress(company.address?.city || '', company.address).then(setAddressPoint); }, [needsStore, company.address?.city, company.address?.street, company.address?.number]);
+    const store = board?.store || addressPoint;
+    const storeKey = store ? `${store.lat},${store.lng}` : '';
+
+    const couriers = board?.couriers || [];
+    const queue = couriers.filter(c => c.status === 'available');
+    const returning = couriers.filter(c => c.status === 'returning').sort((a, b) => (eta[a.id] ?? 999) - (eta[b.id] ?? 999));
+    const out = couriers.filter(c => c.status === 'out');
+    const off = couriers.filter(c => c.status === 'off');
+    const next = queue[0] || returning[0];
+    const chosen = couriers.find(c => c.id === courierId) || next;
+
+    // Tempos entre a loja e os pedidos prontos
+    const placed = useMemo(() => ready.slice(0, 20).map(o => ({ id: o.id, point: orderPoint(o, store) })).filter((x): x is { id: string; point: Point } => !!x.point), [ready, storeKey]);
+    const travelKey = storeKey + '|' + placed.map(p => `${p.id}@${p.point.lat},${p.point.lng}`).join('|');
+    useEffect(() => {
+        if (!store) { setTravel(null); return; }
+        let gone = false;
+        travelMinutes([store, ...placed.map(p => p.point)]).then(r => { if (!gone) setTravel({ key: travelKey, ids: placed.map(p => p.id), ...r }); });
+        return () => { gone = true; };
+    }, [travelKey]);
+    const times = travel?.key === travelKey ? travel : null;
+    const nodeOf = (id: string) => { const i = times ? times.ids.indexOf(id) : -1; return i < 0 ? null : i + 1; };
+
+    const plan: Plan | null = useMemo(() => {
+        if (!ready.length) return null;
+        if (!times) return { ids: [ready[0].id], arrivals: [], minutes: 0, saved: 0, skipped: [] };
+        return suggestTrip(ready.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped, node: nodeOf(o.id) })), times.minutes, queue.length);
+    }, [ready, times, queue.length]);
+
+    const selected = (manual ? manual.filter(id => ready.some(o => o.id === id)) : plan?.ids || []);
+    const chosenOrders = selected.map(id => ready.find(o => o.id === id)!).filter(Boolean);
+    const located = chosenOrders.every(o => nodeOf(o.id) !== null);
+    const trip = times && chosenOrders.length && located ? simulate(chosenOrders.map(o => nodeOf(o.id)!), times.minutes) : null;
+    const points = chosenOrders.map(o => orderPoint(o, store)).filter((p): p is Point => !!p);
+
+    const lineKey = storeKey + '>' + points.map(p => `${p.lat},${p.lng}`).join('>');
+    useEffect(() => {
+        if (!store || !points.length) { setLine([]); return; }
+        let gone = false;
+        routeLine([store, ...points, store]).then(l => { if (!gone) setLine(l); });
+        return () => { gone = true; };
+    }, [lineKey]);
+
+    // Quem chega primeiro
+    const comingKey = returning.map(c => `${c.id}@${c.lat?.toFixed(3)},${c.lng?.toFixed(3)}`).join('|');
+    useEffect(() => {
+        const list = returning.filter(c => c.lat !== null && c.lng !== null && (c.positionAge ?? Infinity) <= FRESH).slice(0, 15);
+        if (!store || !list.length) { setEta({}); return; }
+        let gone = false;
+        travelMinutes([store, ...list.map(c => ({ lat: c.lat!, lng: c.lng! }))]).then(r => { if (!gone) setEta(Object.fromEntries(list.map((c, i) => [c.id, Math.max(1, Math.round(r.minutes[i + 1][0]))]))); });
+        return () => { gone = true; };
+    }, [comingKey, storeKey]);
+
+    const pins: MapPin[] = useMemo(() => [
+        ...(store ? [{ id: 'loja', ...store, label: 'Loja', title: company.name, kind: 'store' as const }] : []),
+        ...ready.filter(o => !selected.includes(o.id)).map(o => ({ o, p: orderPoint(o, store) })).filter(x => x.p).map(({ o, p }) => ({ id: o.id, ...p!, label: shortId(o), title: `${customer(o)}, ${district(o)}`, kind: 'waiting' as const })),
+        ...chosenOrders.map((o, i) => ({ o, i, p: orderPoint(o, store) })).filter(x => x.p).map(({ o, i, p }) => ({ id: o.id, ...p!, label: `${i + 1}ª ${shortId(o)}`, title: `${customer(o)}, ${district(o)}`, kind: 'stop' as const })),
+        ...couriers.filter(c => c.status !== 'off' && c.lat !== null && c.lng !== null).map(c => ({ id: c.id, lat: c.lat!, lng: c.lng!, label: c.name.split(' ')[0], title: `${c.name}, posição ${ago(c.positionAge || 0)}`, kind: 'courier' as const, faded: (c.positionAge || 0) > FRESH })),
+    ], [board, ready, selected.join(), storeKey]);
+
+    const act = async (fn: () => PromiseLike<{ error: any }>, ok?: string) => {
+        if (busy) return false;
+        setBusy(true); setMessage(null);
+        const { error } = await fn();
+        setBusy(false);
+        if (error) setMessage({ ok: false, text: error.message }); else if (ok) setMessage({ ok: true, text: ok });
+        reload();
+        return !error;
+    };
+    const courierAction = (id: string, action: string) => act(() => supabase.rpc('dispatch_courier', { p_company: company.id, p_secret: secret, p_courier: id, p_action: action }));
+
+    const send = async () => {
+        if (!chosen || !chosenOrders.length) return;
+        const list = [...chosenOrders];
+        const ok = await act(() => supabase.rpc('dispatch_trip', { p_company: company.id, p_secret: secret, p_courier: chosen.id, p_orders: list.map(o => o.id) }),
+            `${chosen.name} saiu com ${list.map(shortId).join(', ')}.`);
+        if (!ok) return;
+        list.forEach(o => notifyCustomerWhatsApp(o, 'delivering', company.id, company.name));
+        setManual(null); setCourierId('');
+    };
+
+    const toggle = (id: string) => {
+        const now = selected.includes(id) ? selected.filter(x => x !== id) : [...selected, id];
+        if (now.length <= MAX_ORDERS) setManual(now);
+        else setMessage({ ok: false, text: `O máximo é ${MAX_ORDERS} pedidos por entregador.` });
+    };
+
+    const setStoreHere = () => {
+        if (!navigator.geolocation) { setMessage({ ok: false, text: 'Este aparelho não informa a localização.' }); return; }
+        if (!window.confirm('Você está no restaurante agora? A posição deste aparelho será usada como a do restaurante.')) return;
+        navigator.geolocation.getCurrentPosition(
+            p => act(() => supabase.rpc('dispatch_store_set', { p_company: company.id, p_secret: secret, p_lat: p.coords.latitude, p_lng: p.coords.longitude }), 'Posição do restaurante salva.'),
+            () => setMessage({ ok: false, text: 'Permita o acesso à localização e tente de novo.' }), { enableHighAccuracy: true, timeout: 15000 });
+    };
+
+    if (error === 'nosql') return <div className="p-6"><p className="text-sm font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-xl p-4">A fila ainda não foi ligada: falta executar no banco o SQL 20261231_z_fila_entregadores.sql.</p></div>;
+    if (!board) return <div className="p-10 flex flex-col items-center gap-3 text-gray-700">{error ? <p className="font-bold text-red-700">{error}</p> : <><Loader2 className="w-6 h-6 animate-spin" /> Carregando a fila</>}</div>;
+
+    const outCount = (c: QueueCourier) => {
+        const mine = deliveries.filter(o => o.courierId === c.id && o.status === 'delivering');
+        return `${mine.filter(o => o.courierDeliveredAt).length} de ${mine.length} entregues`;
+    };
+    const small = 'px-3 py-2 rounded-lg text-xs font-bold border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40';
+    const skipped = !manual ? plan?.skipped || [] : [];
+    const isApproximate = (o: Order) => o.locationSource === 'bairro' || o.locationSource === 'rua';
+
+    return (
+        <div className="p-4 md:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 className="text-2xl font-bold text-gray-900">Entregas</h2>
+                <button onClick={setStoreHere} disabled={busy} className={small}><Crosshair className="w-4 h-4 inline mr-1" />{store ? 'Corrigir posição do restaurante' : 'Marcar posição do restaurante'}</button>
+            </div>
+            {!store && <p className="text-sm font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-xl p-3">Sem a posição do restaurante não dá para sugerir rotas. No restaurante, toque em "Marcar posição do restaurante".</p>}
+            {error && <p role="alert" className="text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">Sem atualizar: {error}</p>}
+            {message && <p role="status" className={`text-sm font-bold rounded-xl p-3 border ${message.ok ? 'text-green-800 bg-green-50 border-green-200' : 'text-red-700 bg-red-50 border-red-200'}`}>{message.text}</p>}
+
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,420px)_minmax(0,1fr)]">
+                {/* Próxima saída */}
+                <section className={`${card} p-4 xl:order-2`}>
+                    <h3 className="font-bold text-gray-900 flex items-center gap-2"><Route className="w-5 h-5 text-red-600" /> Próxima saída</h3>
+                    {!ready.length ? <p className="text-sm text-gray-600 mt-3">Nenhuma entrega pronta.{cooking > 0 && ` ${cooking} em preparo.`}</p> : (
+                        <>
+                            <label className="block text-sm font-bold text-gray-700 mt-3">Entregador
+                                <select value={courierId || chosen?.id || ''} onChange={e => setCourierId(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-lg px-3 py-2.5 bg-white font-bold text-gray-900">
+                                    {!chosen && <option value="">Ninguém na fila</option>}
+                                    {[...queue, ...returning, ...out, ...off].map(c => <option key={c.id} value={c.id}>{c.name}{c.status === 'available' ? ` (${queue.indexOf(c) + 1}º da fila)` : c.status === 'returning' ? ' (voltando)' : c.status === 'out' ? ' (na rua)' : ' (fora do turno)'}</option>)}
+                                </select>
+                            </label>
+                            {chosen?.status === 'returning' && <p className="text-sm text-gray-700 mt-2">{eta[chosen.id] ? `Chega em cerca de ${eta[chosen.id]} min.` : 'Ainda está voltando.'}</p>}
+
+                            <p className="text-sm font-bold text-gray-700 mt-4">{manual ? 'Sua escolha' : selected.length > 1 ? 'Sugestão: levar juntos' : 'Sugestão: levar'}</p>
+                            <ol className="mt-2 space-y-2">
+                                {chosenOrders.map((o, i) => (
+                                    <li key={o.id} className="flex items-start gap-3 bg-gray-50 rounded-lg p-3">
+                                        <span className="w-7 h-7 rounded-full bg-red-600 text-white text-sm font-bold flex items-center justify-center shrink-0">{i + 1}</span>
+                                        <div className="min-w-0 flex-1 text-sm">
+                                            <p className="font-bold text-gray-900 break-words">{shortId(o)} {customer(o)}</p>
+                                            <p className="text-gray-600 break-words">{district(o)}{trip && `, chega em ${Math.max(1, Math.round(trip.arrivals[i]))} min`}</p>
+                                            {nodeOf(o.id) === null ? <p className="text-amber-800 font-bold text-xs mt-0.5">Sem localização: confira o endereço</p> : isApproximate(o) && <p className="text-amber-800 font-bold text-xs mt-0.5">Posição aproximada</p>}
+                                        </div>
+                                    </li>
+                                ))}
+                            </ol>
+                            {trip && <p className="text-sm text-gray-700 mt-2">Volta em cerca de {Math.round(trip.minutes)} min.{!manual && selected.length > 1 && plan ? ` Economiza ${plan.saved} min de rua.` : ''}</p>}
+                            {skipped.map(s => { const o = ready.find(x => x.id === s.id); return o && (
+                                <p key={s.id} className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span><b>{shortId(o)} ({district(o)})</b> fica para a próxima saída{s.delay > 0 ? `, com cerca de ${s.delay} min a mais` : ', sem atraso previsto'}. Não será passado de novo.</span></p>); })}
+                            {times && !times.exact && placed.length > 0 && <p className="text-xs text-gray-600 mt-2">Tempos estimados em linha reta: o serviço de rotas não respondeu.</p>}
+
+                            <button onClick={send} disabled={busy || !chosen || !chosenOrders.length} className="w-full mt-4 py-3.5 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 disabled:bg-gray-300 disabled:text-gray-600">
+                                {busy ? 'Aguarde...' : !chosen ? 'Escolha um entregador' : `Confirmar saída de ${chosen.name.split(' ')[0]}`}
+                            </button>
+
+                            <div className="mt-5 pt-4 border-t border-gray-200">
+                                <div className="flex items-center justify-between"><p className="text-sm font-bold text-gray-700">Prontos, do mais antigo</p>{manual && <button onClick={() => setManual(null)} className="text-sm font-bold text-red-700 underline">Voltar à sugestão</button>}</div>
+                                {ready.map(o => (
+                                    <label key={o.id} className="flex items-center gap-3 py-2.5 border-b border-gray-100 last:border-0 cursor-pointer text-sm">
+                                        <input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggle(o.id)} className="w-5 h-5 accent-red-600 shrink-0" />
+                                        <span className="min-w-0 flex-1 break-words"><b className="text-gray-900">{shortId(o)}</b> <span className="text-gray-700">{district(o)}</span>{o.dispatchSkipped && <span className="block text-xs font-bold text-amber-800">Já ficou para trás uma vez</span>}</span>
+                                        <span className="text-gray-600 tabular-nums shrink-0">{Math.max(0, Math.round((Date.now() - queuedMs(o)) / 60000))} min</span>
+                                    </label>
+                                ))}
+                            </div>
+                        </>
+                    )}
+                </section>
+
+                {/* Fila */}
+                <section className={`${card} p-4 xl:order-1`}>
+                    <h3 className="font-bold text-gray-900 flex items-center gap-2"><Bike className="w-5 h-5 text-red-600" /> Entregadores</h3>
+                    {!couriers.length && <p className="text-sm text-gray-600 mt-3">Nenhum entregador vinculado. Vincule em Configurações ou Financeiro.</p>}
+                    {couriers.length > 0 && !queue.length && <p className="text-sm text-gray-600 mt-3">Ninguém na fila. Quando o entregador chegar, toque em "Chegou".</p>}
+                    {queue.map((c, i) => (
+                        <div key={c.id} className="flex items-center gap-2 py-3 border-b border-gray-100">
+                            <span className="w-8 h-8 rounded-full bg-green-700 text-white font-bold flex items-center justify-center shrink-0">{i + 1}</span>
+                            <div className="flex-1 min-w-0"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{i === 0 ? 'Próximo a sair' : 'Na fila'}</p></div>
+                            <button aria-label={`Subir ${c.name}`} disabled={busy || i === 0} onClick={() => courierAction(c.id, 'up')} className="p-2.5 rounded-lg hover:bg-gray-100 disabled:opacity-30"><ArrowUp className="w-4 h-4" /></button>
+                            <button aria-label={`Descer ${c.name}`} disabled={busy || i === queue.length - 1} onClick={() => courierAction(c.id, 'down')} className="p-2.5 rounded-lg hover:bg-gray-100 disabled:opacity-30"><ArrowDown className="w-4 h-4" /></button>
+                            <button disabled={busy} onClick={() => courierAction(c.id, 'leave')} className={small}>Tirar</button>
+                        </div>
+                    ))}
+                    {returning.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Voltando</h4>}
+                    {returning.map(c => (
+                        <div key={c.id} className="flex items-center gap-2 py-3 border-b border-gray-100">
+                            <div className="flex-1 min-w-0"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{eta[c.id] ? `Chega em cerca de ${eta[c.id]} min` : c.positionAge === null ? 'Sem posição do celular' : `Última posição ${ago(c.positionAge)}`}</p></div>
+                            <button disabled={busy} onClick={() => courierAction(c.id, 'arrive')} className={small}>Chegou</button>
+                        </div>
+                    ))}
+                    {out.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Na rua</h4>}
+                    {out.map(c => (
+                        <div key={c.id} className="py-3 border-b border-gray-100"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{outCount(c)}. {c.positionAge === null ? 'Sem posição do celular' : `Posição ${ago(c.positionAge)}`}</p></div>
+                    ))}
+                    {off.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Fora do turno</h4>}
+                    {off.map(c => (
+                        <div key={c.id} className="flex items-center gap-2 py-2.5 border-b border-gray-100"><p className="flex-1 text-gray-700 truncate">{c.name}</p><button disabled={busy} onClick={() => courierAction(c.id, 'arrive')} className={small}>Chegou</button></div>
+                    ))}
+                </section>
+
+                {/* Mapa */}
+                <section className={`${card} overflow-hidden lg:col-span-2 xl:col-span-1 xl:order-3`}>
+                    <div className="h-[420px] xl:h-[620px]">
+                        <Suspense fallback={<div className="h-full flex items-center justify-center text-gray-600"><Loader2 className="w-6 h-6 animate-spin" /></div>}><RouteMap pins={pins} line={line} /></Suspense>
+                    </div>
+                    <p className="text-xs text-gray-600 p-3 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 shrink-0" /> Vermelho: a próxima saída. Cinza: outros prontos. Azul: entregadores, mais claro quando a posição é antiga.</p>
+                </section>
+            </div>
+        </div>
+    );
+};
+export default DispatchView;

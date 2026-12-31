@@ -751,7 +751,12 @@ const App: React.FC = () => {
           // Baixar saques apenas deste restaurante (seja do parceiro ou repasses dos motoboys)
           withdrawalsQuery = supabase.from('withdrawal_requests').select('*').or(`userId.eq.${userId},companyId.eq.${userId}`);
 
-                // Histórico do entregador: corridas entregues por ele e ainda não pagas
+      } else if (role === 'courier' && userId) {
+          // Entregador não precisa da lista de usuários nem de cupons
+          usersQuery = supabase.from('users').select('*').eq('id', userId);
+          couponsQuery = Promise.resolve({ data: [], error: null });
+
+          // Histórico do entregador: corridas entregues por ele e ainda não pagas
           ordersHistoryQuery = supabase.from('orders').select('*')
               .eq('courierId', userId)
               .eq('status', 'delivered')
@@ -1618,8 +1623,14 @@ const App: React.FC = () => {
           courierId: currentUser.id
       };
 
+      // Só aceita se ainda estiver livre: dois entregadores podem tocar ao mesmo tempo
+      const { data, error } = await supabase.from('orders').update(updateData).eq('id', orderId).eq('status', 'waiting_courier').select('id');
+      if (error || !data?.length) {
+          alert(error ? "Não foi possível aceitar. Verifique a conexão e tente de novo." : "Outro entregador já pegou esta corrida.");
+          syncActiveOrders();
+          return;
+      }
       setOrders(prev => prev.map(o => o.id === orderId ? { ...o, ...updateData } : o));
-      await supabase.from('orders').update(updateData).eq('id', orderId);
   };
 
   /**
@@ -1681,7 +1692,7 @@ const App: React.FC = () => {
   const handleUpdateFullOrder = async (updatedOrder: Order) => {
     setOrders(prev => prev.map(o => o.id === updatedOrder.id ? updatedOrder : o));
     // courierDeliveredAt pertence ao app do entregador; delivery*/locationSource ao banco e à busca de endereço; etiqueta_impressa* e comanda_impressa* pertencem ao agente de impressão: nunca regravar com o valor (possivelmente velho) do estado local
-    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, comanda_impressa: _e3, comanda_impressa_em: _e4, courierDeliveredAt: _e5, deliveryLat: _e6, deliveryLng: _e7, locationSource: _e8, ...orderToSave } = updatedOrder as any;
+    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, comanda_impressa: _e3, comanda_impressa_em: _e4, courierDeliveredAt: _e5, deliveryLat: _e6, deliveryLng: _e7, locationSource: _e8, tripId: _e9, tripStop: _e10, dispatchSkipped: _e11, ...orderToSave } = updatedOrder as any;
     const { error } = await supabase.from('orders').update(orderToSave).eq('id', updatedOrder.id);
     if (error) {
         console.error("Falha ao salvar pedido:", error);
@@ -2034,6 +2045,7 @@ const App: React.FC = () => {
                 onDeleteOrder={handleDeleteOrder}
                 onTogglePayment={handleTogglePayment}
                 onChangePaymentMethod={handleChangePaymentMethod}
+                accountSecret={currentUser.password || ''}
             />;
         }
         break;

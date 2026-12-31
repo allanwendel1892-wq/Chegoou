@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { Order, User, WithdrawalRequest } from '../types';
 import { supabase } from '../services/supabaseClient';
+import CourierShift from './CourierShift';
+import { chime } from './posUtils';
 import {
     Navigation,
     Bike,
@@ -167,8 +169,31 @@ const CourierView: React.FC<CourierViewProps> = ({
     return (availableOrders || []).filter(o =>
         o.courierId === courier.id &&
         (o.status === 'delivering' || o.status === 'ready')
-    ).sort((a, b) => Number(!!a.courierDeliveredAt) - Number(!!b.courierDeliveredAt)); // já entregues vão para o fim
+    ).sort((a, b) => Number(!!a.courierDeliveredAt) - Number(!!b.courierDeliveredAt) // já entregues vão para o fim
+        || (a.tripStop ?? 99) - (b.tripStop ?? 99));
   }, [availableOrders, courier.id]);
+
+  // Avisa quando recebe pedido novo
+  const activeIds = myActiveOrders.map(o => o.id).sort().join('|');
+  const knownIds = useRef<Set<string> | null>(null);
+  useEffect(() => {
+    const ids = activeIds ? activeIds.split('|') : [];
+    if (knownIds.current && ids.some(id => !knownIds.current!.has(id))) { chime(); navigator.vibrate?.([200, 100, 200]); setActiveTab('rota'); }
+    knownIds.current = new Set([...(knownIds.current || []), ...ids]);
+  }, [activeIds]);
+
+  // Rota completa no Google Maps, na ordem sugerida, só com o que falta entregar
+  const pendingStops = myActiveOrders.filter(o => o.status === 'delivering' && !o.courierDeliveredAt);
+  const fullRouteLink = (() => {
+    if (pendingStops.length < 2) return '';
+    const stops = pendingStops.map(o => {
+      const a: any = parseJson((o as any).deliveryAddress) || {};
+      return typeof o.deliveryLat === 'number' && typeof o.deliveryLng === 'number' && (o.locationSource === 'gps' || o.locationSource === 'numero') ? `${o.deliveryLat},${o.deliveryLng}`
+        : [a.street, a.number, a.neighborhood, a.city].filter(Boolean).join(', ');
+    });
+    if (stops.some(s => !s)) return '';
+    return `https://www.google.com/maps/dir/?api=1&travelmode=driving&destination=${encodeURIComponent(stops[stops.length - 1])}&waypoints=${encodeURIComponent(stops.slice(0, -1).join('|'))}`;
+  })();
 
   const openPoolOrders = useMemo(() => {
     return (availableOrders || []).filter(o => o.status === 'waiting_courier');
@@ -463,7 +488,7 @@ const CourierView: React.FC<CourierViewProps> = ({
             <div>
               <h1 className="font-bold text-lg leading-tight">{courier?.name}</h1>
               <p className="text-gray-400 text-sm flex items-center gap-1">
-                <CheckCircle className="w-3 h-3 text-green-400" /> Online e Operando
+                Entregador
               </p>
             </div>
           </div>
@@ -503,6 +528,7 @@ const CourierView: React.FC<CourierViewProps> = ({
 
       {/* CONTEÚDO PRINCIPAL */}
       <div className="p-4 flex-1">
+        <CourierShift courierId={courier.id} secret={courier.password || ''} ordersKey={myActiveOrders.map(o => o.id + (o.courierDeliveredAt ? '1' : '0')).join()} />
 
         {/* ABA: DISPONÍVEIS */}
         {activeTab === 'disponiveis' && (
@@ -552,6 +578,11 @@ const CourierView: React.FC<CourierViewProps> = ({
             <h2 className="font-bold text-gray-700 text-lg flex items-center gap-2">
               <Navigation className="w-5 h-5 text-green-500" /> Em Andamento
             </h2>
+            {fullRouteLink && (
+                <a href={fullRouteLink} target="_blank" rel="noopener noreferrer" className="flex items-center justify-center gap-2 w-full bg-blue-700 text-white font-bold py-3.5 rounded-xl">
+                    <Navigation className="w-5 h-5" /> Abrir rota com as {pendingStops.length} paradas
+                </a>
+            )}
             {myActiveOrders.length === 0 ? (
                 <div className="text-center py-10 bg-white rounded-2xl border border-dashed border-gray-300">
                     <Bike className="w-12 h-12 text-gray-300 mx-auto mb-3" />
@@ -585,6 +616,7 @@ const CourierView: React.FC<CourierViewProps> = ({
                             <div className="flex justify-between items-start">
                                 <div>
                                     <div className="flex items-center gap-2">
+                                        {!!order.tripStop && !deliveredAt && <span className="w-7 h-7 rounded-full bg-gray-900 text-white text-sm font-bold flex items-center justify-center shrink-0" title={`Parada ${order.tripStop}`}>{order.tripStop}</span>}
                                         <h3 className="font-bold text-lg text-gray-900">{order.customerName}</h3>
                                         {whatsappLink && (
                                             <a

@@ -7,6 +7,7 @@ import { notifyCustomerWhatsApp, notifyStatusChange } from '../services/notifySe
 import { SalonRound, isRound, prepTimeMinutes, roundToOrder, useSalonRounds } from '../services/salonService';
 import CashierView, { CashierPinSettings } from './CashierView';
 import CallAlerts from './CallAlerts';
+import DispatchView, { useDispatchBoard } from './DispatchView';
 import { ScreensaverSettings } from './Screensaver';
 import { average, formatMinutes, suggestPrepTime, useTodayTimes } from '../services/timesService';
 import somPedido from '../somPedido.mp3';
@@ -41,6 +42,8 @@ interface PartnerViewProps {
   onLogout: () => void;
   chats: Record<string, ChatMessage[]>;
   onSendMessage: (orderId: string, text: string, senderId: string, role: 'client' | 'partner') => void;
+  /** Senha da conta: o banco só mostra a posição dos entregadores com ela */
+  accountSecret?: string;
   onUpdateFullOrder: (order: Order) => void;
   onDeleteOrder: (orderId: string) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
@@ -1072,7 +1075,7 @@ const PRODUCT_FIELD_CLS = 'w-full bg-gray-50 border border-gray-200 rounded-xl p
 
 const PartnerView: React.FC<PartnerViewProps> = ({ 
     company, orders, products, updateOrderStatus, updateCompany, onAddProduct, onUpdateProduct, onDeleteProduct, onLogout,
-    chats, onSendMessage, onUpdateFullOrder, onDeleteOrder, onTogglePayment, onChangePaymentMethod
+    chats, onSendMessage, onUpdateFullOrder, onDeleteOrder, onTogglePayment, onChangePaymentMethod, accountSecret = ''
 }) => {
   const [view, setView] = useState<ViewState>(company.adminPin ? ViewState.POS : ViewState.DASHBOARD);
   const [isUnlocked, setIsUnlocked] = useState(!company.adminPin);
@@ -2051,6 +2054,11 @@ const PartnerView: React.FC<PartnerViewProps> = ({
     setGeneratingAi(false);
   };
 
+  // O modal de despacho já abre com o próximo da fila
+  const { board: courierBoard } = useDispatchBoard(company.id, accountSecret, view === ViewState.ORDERS);
+  const nextCourierRef = useRef('');
+  nextCourierRef.current = courierBoard?.couriers.find(c => c.status === 'available')?.id || '';
+
   // Lógica Modificada de Drag & Drop para Interceptação de Entregadores
   const handleDragDropOrder = useCallback((orderId: string, status: Order['status']) => {
       // Pedido de mesa: não tem pagamento nem entrega. Depois de pronto, vai direto para Concluído
@@ -2068,7 +2076,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       
       if (status === 'delivering' && isDelivery) {
           setDispatchingOrder(order);
-          setSelectedCourierId(order.courierId || '');
+          setSelectedCourierId(order.courierId || nextCourierRef.current);
           setDeliveryAddressStr(order.deliveryAddress ? `${order.deliveryAddress.street}, ${order.deliveryAddress.number || ''} - ${order.deliveryAddress.neighborhood || ''}`.trim() : '');
           setMapLink((order.deliveryAddress as any)?.mapLink || '');
           setDeliveryFee(order.deliveryFee || 0);
@@ -2923,6 +2931,8 @@ delete updated.mapLink;
     <HistoryView companyId={company.id} />
 )}
 
+            {view === ViewState.DISPATCH && <DispatchView company={company} orders={orders} secret={accountSecret} />}
+
              {view === ViewState.ORDERS && (
                 <div className="h-[calc(100vh-8rem)] flex flex-col">
                     <div className="flex justify-between items-center mb-6">
@@ -2931,6 +2941,7 @@ delete updated.mapLink;
                             <p className="text-gray-500"></p>
                         </div>
                         <div className="flex gap-2 flex-wrap justify-end">
+                             <button onClick={() => handleNavigation(ViewState.DISPATCH)} className="px-4 py-2 bg-red-600 rounded-lg text-sm font-bold text-white hover:bg-red-700 flex items-center gap-2"><Bike className="w-5 h-5" /> Fila e rotas</button>
                              <a href="/cozinha" target="_blank" rel="noreferrer" className="px-4 py-2 bg-white rounded-lg border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-2"><ChefHat className="w-5 h-5 text-red-600" /> Tela da cozinha</a>
                              <a href="/painel" target="_blank" rel="noreferrer" className="px-4 py-2 bg-white rounded-lg border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-2"><Store className="w-5 h-5 text-red-600" /> Painel de senhas</a>
                              <div

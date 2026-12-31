@@ -216,6 +216,7 @@ export interface ForecastData {
 export enum ViewState {
   DASHBOARD = 'dashboard',
   ORDERS = 'orders', // Kanban
+  DISPATCH = 'dispatch', // Fila de entregadores, rotas e mapa
   MENU = 'menu', // Cardapio
   INVENTORY = 'inventory', // NOVO: Controle de Estoque / Ficha Técnica
   WHATSAPP = 'whatsapp',
@@ -236,4 +237,8 @@ export interface Order {
   deliveryLat?: number | null;
   deliveryLng?: number | null;
   locationSource?: 'gps' | 'numero' | 'rua' | 'bairro' | null;
+  /** Viagem com vários pedidos: quais saíram juntos e em que ordem */
+  tripId?: string | null;
+  tripStop?: number | null;
+  dispatchSkipped?: boolean;
 }
