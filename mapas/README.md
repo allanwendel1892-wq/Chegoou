@@ -26,7 +26,7 @@ Teste um endereço: `https://SEU-DOMINIO/geocode?cidade=CIDADE&bairro=Centro&rua
 
 ## Ligar no site
 
-Na Vercel, crie a variável `VITE_MAPS_URL` com `https://SEU-DOMINIO` e publique de novo. Sem ela, a busca de endereço fica desligada e o resto do sistema funciona normalmente.
+O endereço do serviço já está em `services/mapsService.ts`. Para trocar, crie a variável `VITE_MAPS_URL` na Vercel e publique de novo.
 
 ## Variáveis
 

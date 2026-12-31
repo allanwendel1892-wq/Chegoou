@@ -6,11 +6,11 @@ import { supabase } from './supabaseClient';
  * LOCALIZAÇÃO DOS PEDIDOS
  * A que o cliente manda no WhatsApp chega pelo banco (20261231_localizacao_pedidos.sql).
  * Sem ela, este arquivo procura o endereço digitado no serviço Chegoou Mapas (pasta /mapas).
- * O endereço do serviço vem da variável VITE_MAPS_URL. Sem ela, a busca fica desligada.
+ * O serviço roda no Easypanel. Para usar outro endereço, defina VITE_MAPS_URL na Vercel.
  */
 export type LocationSource = 'gps' | 'numero' | 'rua' | 'bairro';
 
-const MAPS_URL = String((import.meta as any).env?.VITE_MAPS_URL || '').replace(/\/+$/, '');
+const MAPS_URL = String((import.meta as any).env?.VITE_MAPS_URL || 'https://mapas-mapas.znzrqn.easypanel.host').replace(/\/+$/, '');
 const OPEN = ['waiting_payment', 'pending', 'preparing', 'ready', 'waiting_courier', 'delivering'];
 
 export const isDeliveryOrder = (o: Order) => !/pickup|retirada/i.test(o.deliveryMethod || '');
