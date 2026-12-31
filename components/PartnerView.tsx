@@ -721,7 +721,10 @@ const EditOrderModal: React.FC<EditOrderModalProps> = ({ order, products, onClos
 
   const handleSave = () => {
       const itemsTotal = localOrder.items.reduce((acc, item) => acc + (item.price * item.quantity), 0);
-      const newTotal = itemsTotal + localOrder.deliveryFee + localOrder.serviceFee;
+      // O cliente continua pagando o combinado: a taxa do entregador pode ter sido ajustada pelo restaurante.
+      // Só muda o que foi editado nos itens; se a taxa mudou aqui dentro (ex: virou retirada), recalcula tudo.
+      const itemsBefore = (order.items || []).reduce((acc, item) => acc + (item.price * item.quantity), 0);
+      const newTotal = localOrder.deliveryFee === order.deliveryFee ? round2(order.total + itemsTotal - itemsBefore) : itemsTotal + localOrder.deliveryFee + localOrder.serviceFee;
       const finalOrder = { ...localOrder, total: newTotal, subtotal: itemsTotal };
       onSave(finalOrder);
       alert("Pedido atualizado com sucesso!");

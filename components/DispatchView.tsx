@@ -21,6 +21,7 @@ const queuedMs = (o: Order) => Date.parse((o as any).queuedAt || '') || new Date
 const shortId = (o: Order) => '#' + o.id.slice(-4);
 const customer = (o: Order) => String(o.customerName || '').replace(/\(.*?\)/g, '').trim();
 const district = (o: Order) => o.deliveryAddress?.neighborhood || 'bairro não informado';
+const plainText = (s: string) => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLowerCase();
 const ago = (s: number) => s < 60 ? 'agora' : s < 3600 ? `há ${Math.floor(s / 60)} min` : `há ${Math.floor(s / 3600)} h`;
 
 export const useDispatchBoard = (companyId: string, secret: string, enabled: boolean) => {
@@ -72,7 +73,12 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const chosen = couriers.find(c => c.id === courierId) || next;
 
     // Tempos entre a loja e os pedidos prontos
-    const placed = useMemo(() => ready.slice(0, 20).map(o => ({ id: o.id, point: orderPoint(o, store) })).filter((x): x is { id: string; point: Point } => !!x.point), [ready, storeKey]);
+    const placed = useMemo(() => ready.slice(0, 20).map(o => {
+        // Sem localização: usa a de outro pedido pronto do mesmo bairro, para poder juntar os dois
+        const same = (x: Order) => x !== o && !!o.deliveryAddress?.neighborhood && plainText(x.deliveryAddress?.neighborhood || '') === plainText(o.deliveryAddress.neighborhood);
+        const near = orderPoint(o, store) ? null : ready.find(x => same(x) && orderPoint(x, store));
+        return { id: o.id, point: orderPoint(o, store) || (near && orderPoint(near, store)) };
+    }).filter((x): x is { id: string; point: Point } => !!x.point), [ready, storeKey]);
     const travelKey = storeKey + '|' + placed.map(p => `${p.id}@${p.point.lat},${p.point.lng}`).join('|');
     useEffect(() => {
         if (!store) { setTravel(null); return; }
@@ -120,6 +126,19 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
         ...couriers.filter(c => c.status !== 'off' && c.lat !== null && c.lng !== null).map(c => ({ id: c.id, lat: c.lat!, lng: c.lng!, label: c.name.split(' ')[0], title: `${c.name}, posição ${ago(c.positionAge || 0)}`, kind: 'courier' as const, faded: (c.positionAge || 0) > FRESH })),
     ], [board, ready, selected.join(), storeKey]);
 
+    // Taxa do entregador: pode ser diferente do que o cliente pagou. Não muda o total do pedido
+    const [fees, setFees] = useState<Record<string, string>>({});
+    const feeOf = (o: Order) => fees[o.id] ?? (Number(o.deliveryFee) || 0).toFixed(2).replace('.', ',');
+    const saveFee = async (o: Order): Promise<boolean> => {
+        if (fees[o.id] === undefined) return true;
+        const value = Number(fees[o.id].replace(',', '.') || 0);
+        if (!Number.isFinite(value) || value < 0) { setMessage({ ok: false, text: `Confira a taxa do pedido ${shortId(o)}.` }); return false; }
+        if (value === Number(o.deliveryFee || 0)) return true;
+        const { data, error } = await supabase.from('orders').update({ deliveryFee: value }).eq('id', o.id).select('id');
+        if (error || !data?.length) { setMessage({ ok: false, text: `A taxa do pedido ${shortId(o)} não foi salva. Tente de novo.` }); return false; }
+        return true;
+    };
+
     const act = async (fn: () => PromiseLike<{ error: any }>, ok?: string) => {
         if (busy) return false;
         setBusy(true); setMessage(null);
@@ -134,11 +153,12 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const send = async () => {
         if (!chosen || !chosenOrders.length) return;
         const list = [...chosenOrders];
+        for (const o of list) if (!await saveFee(o)) return;
         const ok = await act(() => supabase.rpc('dispatch_trip', { p_company: company.id, p_secret: secret, p_courier: chosen.id, p_orders: list.map(o => o.id) }),
             `${chosen.name} saiu com ${list.map(shortId).join(', ')}.`);
         if (!ok) return;
         list.forEach(o => notifyCustomerWhatsApp(o, 'delivering', company.id, company.name));
-        setManual(null); setCourierId('');
+        setManual(null); setCourierId(''); setFees({});
     };
 
     const toggle = (id: string) => {
@@ -163,6 +183,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
         return `${mine.filter(o => o.courierDeliveredAt).length} de ${mine.length} entregues`;
     };
     const small = 'px-3 py-2 rounded-lg text-xs font-bold border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40';
+    const unlocated = times ? ready.filter(o => nodeOf(o.id) === null).length : 0;
     const skipped = !manual ? plan?.skipped || [] : [];
     const isApproximate = (o: Order) => o.locationSource === 'bairro' || o.locationSource === 'rua';
 
@@ -198,12 +219,19 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                                         <div className="min-w-0 flex-1 text-sm">
                                             <p className="font-bold text-gray-900 break-words">{shortId(o)} {customer(o)}</p>
                                             <p className="text-gray-600 break-words">{district(o)}{trip && `, chega em ${Math.max(1, Math.round(trip.arrivals[i]))} min`}</p>
-                                            {nodeOf(o.id) === null ? <p className="text-amber-800 font-bold text-xs mt-0.5">Sem localização: confira o endereço</p> : isApproximate(o) && <p className="text-amber-800 font-bold text-xs mt-0.5">Posição aproximada</p>}
+                                            {!orderPoint(o, store) ? <p className="text-amber-800 font-bold text-xs mt-0.5">Sem localização: confira o endereço</p> : isApproximate(o) && <p className="text-amber-800 font-bold text-xs mt-0.5">Posição aproximada</p>}
                                         </div>
+                                        <label className="text-xs font-bold text-gray-600 shrink-0">Entregador ganha
+                                            <span className="flex items-center gap-1 mt-1 text-sm text-gray-900">R$<input inputMode="decimal" value={feeOf(o)} onFocus={e => e.target.select()}
+                                                onChange={e => { const v = e.target.value.replace(/[^\d.,]/g, ''); setFees(f => ({ ...f, [o.id]: v })); }}
+                                                onBlur={() => saveFee(o)} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); }}
+                                                className="w-16 border border-gray-300 rounded-lg px-2 py-2 text-sm font-bold text-right bg-white" /></span>
+                                        </label>
                                     </li>
                                 ))}
                             </ol>
-                            {trip && <p className="text-sm text-gray-700 mt-2">Volta em cerca de {Math.round(trip.minutes)} min.{!manual && selected.length > 1 && plan ? ` Economiza ${plan.saved} min de rua.` : ''}</p>}
+                            {trip && <p className="text-sm text-gray-700 mt-2">Volta em cerca de {Math.round(trip.minutes)} min.{!manual && selected.length > 1 && plan && plan.saved > 0 ? ` Economiza ${plan.saved} min de rua.` : ''}</p>}
+                            {!manual && selected.length === 1 && ready.length > 1 && <p className="text-sm text-gray-600 mt-2">{unlocated > 0 ? `${unlocated === 1 ? '1 pedido está' : `${unlocated} pedidos estão`} sem localização e não ${unlocated === 1 ? 'entra' : 'entram'} na sugestão. Marque abaixo para levar junto.` : 'Os outros prontos não ficam no caminho deste. Para levar mesmo assim, marque abaixo.'}</p>}
                             {skipped.map(s => { const o = ready.find(x => x.id === s.id); return o && (
                                 <p key={s.id} className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span><b>{shortId(o)} ({district(o)})</b> fica para a próxima saída{s.delay > 0 ? `, com cerca de ${s.delay} min a mais` : ', sem atraso previsto'}. Não será passado de novo.</span></p>); })}
                             {times && !times.exact && placed.length > 0 && <p className="text-xs text-gray-600 mt-2">Tempos estimados em linha reta: o serviço de rotas não respondeu.</p>}

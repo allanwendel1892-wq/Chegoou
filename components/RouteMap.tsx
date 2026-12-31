@@ -8,7 +8,9 @@ export interface MapPin extends Point { id: string; label: string; title: string
 const COLORS = { store: '#111827', courier: '#1d4ed8', stop: '#dc2626', waiting: '#6b7280' };
 
 /** Mapa gratuito (OpenFreeMap / OpenStreetMap). A biblioteca só é baixada quando o mapa aparece. */
-const RouteMap: React.FC<{ pins: MapPin[]; line: [number, number][] }> = ({ pins, line }) => {
+/** follow: mantém este ponto no centro até a pessoa arrastar o mapa. */
+const RouteMap: React.FC<{ pins: MapPin[]; line: [number, number][]; follow?: Point | null }> = ({ pins, line, follow }) => {
+    const [free, setFree] = useState(false);
     const box = useRef<HTMLDivElement>(null);
     const map = useRef<MapType | null>(null);
     const lib = useRef<any>(null);
@@ -25,6 +27,7 @@ const RouteMap: React.FC<{ pins: MapPin[]; line: [number, number][] }> = ({ pins
             lib.current = ml;
             const m: MapType = new ml.Map({ container: box.current, style: 'https://tiles.openfreemap.org/styles/liberty', center: [-36.2, -7.96], zoom: 12, attributionControl: { compact: true } });
             m.addControl(new ml.NavigationControl({ showCompass: false }));
+            m.on('dragstart', () => setFree(true));
             map.current = m;
             setReady(true);
         }).catch(e => { console.error('Mapa não abriu:', e); if (!gone) setFailed(true); });
@@ -42,14 +45,18 @@ const RouteMap: React.FC<{ pins: MapPin[]; line: [number, number][] }> = ({ pins
             return new lib.current.Marker({ element: el }).setLngLat([p.lng, p.lat]).addTo(m);
         });
         // Enquadra quando muda o que está no mapa, não a cada passo de um entregador
-        const key = pins.map(p => p.id).sort().join() + '/' + line.length;
-        if (pins.length && key !== fitted.current) {
+        const key = pins.map(p => p.id).sort().join() + (follow ? '' : '/' + line.length);
+        if (pins.length && !follow && key !== fitted.current) {
             fitted.current = key;
             const bounds = new lib.current.LngLatBounds();
             pins.forEach(p => bounds.extend([p.lng, p.lat]));
             m.fitBounds(bounds, { padding: 60, maxZoom: 16, duration: 0 });
         }
-    }, [pins, line, ready]);
+    }, [pins, line, ready, !follow]);
+
+    useEffect(() => {
+        if (ready && follow && !free) map.current?.easeTo({ center: [follow.lng, follow.lat], zoom: Math.max(map.current.getZoom(), 15.5), duration: 600 });
+    }, [follow?.lat, follow?.lng, free, ready]);
 
     useEffect(() => {
         const m = map.current;
@@ -68,7 +75,8 @@ const RouteMap: React.FC<{ pins: MapPin[]; line: [number, number][] }> = ({ pins
     return (
         <div className="relative w-full h-full bg-gray-200">
             <div ref={box} className="w-full h-full" />
-            {failed && <p className="absolute inset-0 flex items-center justify-center text-sm font-bold text-gray-700 p-6 text-center">O mapa não abriu neste aparelho. A fila e as sugestões continuam funcionando.</p>}
+            {follow && free && !failed && <button onClick={() => setFree(false)} className="absolute bottom-3 left-3 bg-white border border-gray-300 rounded-full px-4 py-2.5 text-sm font-bold text-gray-900 shadow">Voltar para mim</button>}
+            {failed && <p className="absolute inset-0 flex items-center justify-center text-sm font-bold text-gray-700 p-6 text-center">O mapa não abriu neste aparelho. O resto continua funcionando.</p>}
         </div>
     );
 };

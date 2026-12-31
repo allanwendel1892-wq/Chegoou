@@ -7,7 +7,7 @@ interface ShiftState { status: 'available' | 'out' | 'returning' | 'off'; positi
 const SEND_EVERY = 15000;
 
 /** Turno do entregador: entra na fila, mostra o lugar dele e envia a posição enquanto o app está aberto. */
-const CourierShift: React.FC<{ courierId: string; secret: string; ordersKey: string }> = ({ courierId, secret, ordersKey }) => {
+const CourierShift: React.FC<{ courierId: string; secret: string; ordersKey: string; onPosition?: (p: { lat: number; lng: number } | null) => void }> = ({ courierId, secret, ordersKey, onPosition }) => {
     const [state, setState] = useState<ShiftState | null>(null);
     const [error, setError] = useState('');
     const [missing, setMissing] = useState(false);
@@ -37,12 +37,12 @@ const CourierShift: React.FC<{ courierId: string; secret: string; ordersKey: str
 
     const working = !!state && state.status !== 'off';
     useEffect(() => {
-        if (!working) { position.current = null; return; }          // fora do turno não lê a posição
+        if (!working) { position.current = null; onPosition?.(null); return; }          // fora do turno não lê a posição
         if (!navigator.geolocation) { setGps('denied'); return; }
         const id = navigator.geolocation.watchPosition(
-            p => { const first = !position.current; position.current = { lat: p.coords.latitude, lng: p.coords.longitude, at: Date.now() }; setGps('on'); if (first) refresh(); },
+            p => { const first = !position.current; position.current = { lat: p.coords.latitude, lng: p.coords.longitude, at: Date.now() }; onPosition?.({ lat: p.coords.latitude, lng: p.coords.longitude }); setGps('on'); if (first) refresh(); },
             e => { if (e.code === e.PERMISSION_DENIED) setGps('denied'); },
-            { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+            { enableHighAccuracy: true, maximumAge: 3000, timeout: 30000 });
         return () => navigator.geolocation.clearWatch(id);
     }, [working, refresh]);
 
@@ -58,6 +58,12 @@ const CourierShift: React.FC<{ courierId: string; secret: string; ordersKey: str
     const title = !state || state.status === 'off' ? 'Você está fora do turno'
         : state.status === 'available' ? (state.position === 1 ? 'Você é o próximo a sair' : `Você é o ${state.position}º da fila`)
         : state.status === 'out' ? 'Em entrega' : 'Voltando para o restaurante';
+
+    // Na rua, só uma linha: o que importa é a rota
+    if (state?.status === 'out' && !error) return gps === 'on' ? null : (
+        <p className={`text-sm mb-3 flex items-start gap-1.5 ${gps === 'denied' ? 'font-bold text-red-700' : 'text-gray-700'}`} role="status"><MapPin className="w-4 h-4 shrink-0 mt-0.5" />
+            {gps === 'denied' ? 'Localização bloqueada. Libere nas permissões do navegador para ver a rota.' : 'Buscando sua posição.'}</p>
+    );
 
     return (
         <div className="bg-white border border-gray-200 rounded-2xl p-4 mb-4">

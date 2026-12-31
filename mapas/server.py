@@ -165,7 +165,12 @@ def similar(city, column, wanted, minimum):
         score = difflib.SequenceMatcher(None, wanted, option).ratio()
         if len(words) > 1 and (words <= other or (len(other) > 1 and other <= words)): score = max(score, .9)
         best = max(best, (score, option), key=lambda x: x[0])
-    return best[1] if best[0] >= minimum else None
+    if best[0] >= minimum: return best[1]
+    # "Malhada" -> "Malhada do Meio", se só um bairro tiver esse nome
+    if column == 'district' and len(words) == 1 and len(wanted) >= 5:
+        partial = [o for o in options if wanted in o.split()]
+        if len(partial) == 1: return partial[0]
+    return None
 
 def geocode(city, district, street, number):
     name, number = split_street(street, number)

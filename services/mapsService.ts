@@ -122,3 +122,39 @@ export const findAddress = async (city: string, a: any): Promise<Point | null> =
         return body?.status === 'ok' && body.precision !== 'bairro' ? { lat: body.lat, lng: body.lng } : null;
     } catch { return null; }
 };
+
+/** Rota a partir do primeiro ponto, com a próxima manobra em palavras. minutes e meters valem até a primeira parada. */
+export interface Guide { line: [number, number][]; minutes: number; meters: number; next: number; text: string; turn: 'left' | 'right' | 'straight' | 'around' | 'arrive'; }
+
+const TURNS: Record<string, [string, Guide['turn']]> = {
+    left: ['Vire à esquerda', 'left'], 'sharp left': ['Vire à esquerda', 'left'], 'slight left': ['Mantenha-se à esquerda', 'left'],
+    right: ['Vire à direita', 'right'], 'sharp right': ['Vire à direita', 'right'], 'slight right': ['Mantenha-se à direita', 'right'], uturn: ['Faça o retorno', 'around'],
+};
+
+export const nextTurn = (steps: any[]): Pick<Guide, 'next' | 'text' | 'turn'> => {
+    let next = Number(steps[0]?.distance) || 0;
+    for (const step of steps.slice(1)) {
+        const { type, modifier, exit } = step.maneuver || {};
+        const onto = step.name ? ` na ${step.name}` : '';
+        if (type === 'arrive') return { next, text: 'Você chega ao cliente', turn: 'arrive' };
+        if (type === 'roundabout' || type === 'rotary') return { next, text: exit ? `Na rotatória, pegue a ${exit}ª saída` : 'Entre na rotatória', turn: 'around' };
+        const known = TURNS[modifier];
+        if (known && !['new name', 'exit roundabout', 'exit rotary'].includes(type)) return { next, text: known[0] + onto, turn: known[1] };
+        next += Number(step.distance) || 0;           // segue reto: vale a próxima manobra de verdade
+    }
+    return { next, text: 'Siga em frente', turn: 'straight' };
+};
+
+export const guideRoute = async (points: Point[]): Promise<Guide | null> => {
+    if (points.length < 2) return null;
+    try {
+        const res = await fetch(`${MAPS_URL}/route/v1/driving/${path(points)}?overview=full&geometries=geojson&steps=true`, { signal: AbortSignal.timeout(8000) });
+        const r = (await res.json()).routes?.[0];
+        if (!r?.legs?.length) throw new Error('sem rota');
+        return { line: r.geometry.coordinates, minutes: r.legs[0].duration / 60, meters: r.legs[0].distance, ...nextTurn(r.legs[0].steps || []) };
+    } catch (e) {
+        console.warn('Rota indisponível:', e);
+        const d = km(points[0], points[1]) * 1.4;
+        return { line: points.map(p => [p.lng, p.lat]), minutes: d / 25 * 60, meters: d * 1000, next: 0, text: '', turn: 'straight' };
+    }
+};
