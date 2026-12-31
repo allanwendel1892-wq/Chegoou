@@ -83,10 +83,11 @@ const KitchenBoard: React.FC<ScreenProps> = ({ company, orders, updateOrderStatu
     const { all, changeStatus } = useAllOrders(company, orders);
     const now = useNow(10000);
     const pending = all.filter(o => o.status === 'pending');
-    const preparing = all.filter(o => o.status === 'preparing');
+    // Adiantados pelo painel de Entregas vêm primeiro; entre eles, o mais antigo
+    const preparing = all.filter(o => o.status === 'preparing').sort((a, b) => Number(!!b.rushWith) - Number(!!a.rushWith));
     const limit = prepTimeMinutes(company);
     const [checks, setChecks] = useState(readChecks);
-    useChimeOnNew([...pending, ...preparing].map(o => o.id));
+    useChimeOnNew([...pending, ...preparing].flatMap(o => o.rushWith ? [o.id, `${o.id}:adiantar`] : [o.id]));
 
     const move = (order: Order, status: 'preparing' | 'ready') => {
         if (isRound(order)) { changeStatus(order.id, status); return; }
@@ -145,7 +146,8 @@ const KitchenBoard: React.FC<ScreenProps> = ({ company, orders, updateOrderStatu
                         const name = customerName(o);
                         const complete = done.length === items.length;
                         return (
-                            <article key={o.id} className="bg-white text-gray-900 rounded-2xl overflow-hidden flex flex-col">
+                            <article key={o.id} className={`bg-white text-gray-900 rounded-2xl overflow-hidden flex flex-col ${o.rushWith ? 'ring-4 ring-blue-500' : ''}`}>
+                                {o.rushWith && <p className="bg-blue-700 text-white px-4 py-2 text-xl font-black">Fazer agora: {o.rushWith}</p>}
                                 <div className={`px-4 py-3 flex items-center justify-between gap-2 ${late ? 'bg-red-600 text-white' : soon ? 'bg-orange-400' : 'bg-gray-200'}`}>
                                     <div className="min-w-0">
                                         <h2 className="text-3xl font-black leading-tight break-words">{name || ticketName(o)}</h2>

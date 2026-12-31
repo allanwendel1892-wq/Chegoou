@@ -241,4 +241,6 @@ export interface Order {
   tripId?: string | null;
   tripStop?: number | null;
   dispatchSkipped?: boolean;
+  /** Adiantar na cozinha: pedidos que vão sair junto com este */
+  rushWith?: string | null;
 }

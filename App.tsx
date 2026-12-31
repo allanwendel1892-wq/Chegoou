@@ -1692,7 +1692,7 @@ const App: React.FC = () => {
   const handleUpdateFullOrder = async (updatedOrder: Order) => {
     setOrders(prev => prev.map(o => o.id === updatedOrder.id ? updatedOrder : o));
     // courierDeliveredAt pertence ao app do entregador; delivery*/locationSource ao banco e à busca de endereço; etiqueta_impressa* e comanda_impressa* pertencem ao agente de impressão: nunca regravar com o valor (possivelmente velho) do estado local
-    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, comanda_impressa: _e3, comanda_impressa_em: _e4, courierDeliveredAt: _e5, deliveryLat: _e6, deliveryLng: _e7, locationSource: _e8, tripId: _e9, tripStop: _e10, dispatchSkipped: _e11, ...orderToSave } = updatedOrder as any;
+    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, comanda_impressa: _e3, comanda_impressa_em: _e4, courierDeliveredAt: _e5, deliveryLat: _e6, deliveryLng: _e7, locationSource: _e8, tripId: _e9, tripStop: _e10, dispatchSkipped: _e11, rushWith: _e12, ...orderToSave } = updatedOrder as any;
     const { error } = await supabase.from('orders').update(orderToSave).eq('id', updatedOrder.id);
     if (error) {
         console.error("Falha ao salvar pedido:", error);

@@ -171,6 +171,7 @@ const areOrderCardPropsEqual = (prev: OrderCardProps, next: OrderCardProps) => {
           prev.order.paymentStatus !== next.order.paymentStatus ||
           prev.order.deliveryAddress !== next.order.deliveryAddress ||
           prev.order.locationSource !== next.order.locationSource ||
+          prev.order.rushWith !== next.order.rushWith ||
           prev.order.courierDeliveredAt !== next.order.courierDeliveredAt ||
           prev.order.timestamp !== next.order.timestamp ||
           prev.order.items !== next.order.items ||
@@ -430,6 +431,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
               )}
           </div>
 
+          {status === 'preparing' && order.rushWith && <p className="bg-blue-700 text-white text-xs font-bold px-2.5 py-2 rounded-lg mb-2">Fazer agora: {order.rushWith}</p>}
           {status === 'delivering' && order.courierDeliveredAt && (
               <div className="bg-green-600 text-white text-xs font-bold px-2.5 py-2 rounded-lg mb-2 flex items-start gap-1.5">
                   <CheckCircle className="w-4 h-4 shrink-0" />

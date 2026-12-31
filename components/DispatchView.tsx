@@ -1,11 +1,13 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, Bike, Crosshair, Loader2, MapPin, Route } from 'lucide-react';
+import { AlertTriangle, ArrowDown, ArrowUp, Bike, ChefHat, Crosshair, Loader2, MapPin, Route } from 'lucide-react';
 import { Company, Order } from '../types';
 import { supabase } from '../services/supabaseClient';
 import { isMissingSql } from '../services/salonService';
 import { notifyCustomerWhatsApp } from '../services/notifyService';
 import { Point, findAddress, isDeliveryOrder, orderPoint, routeLine, travelMinutes } from '../services/mapsService';
-import { MAX_ORDERS, Plan, simulate, suggestTrip } from '../services/dispatchPlan';
+import { MAX_ORDERS, planTrips, simulate } from '../services/dispatchPlan';
+import { prepTimeMinutes } from '../services/salonService';
+import { suggestPrepTime, useTodayTimes } from '../services/timesService';
 import type { MapPin } from './RouteMap';
 
 const RouteMap = lazy(() => import('./RouteMap'));
@@ -55,8 +57,17 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const [addressPoint, setAddressPoint] = useState<Point | null>(null);
 
     const deliveries = useMemo(() => orders.filter(isDeliveryOrder), [orders]);
-    const ready = useMemo(() => deliveries.filter(o => o.status === 'ready' || o.status === 'waiting_courier').sort((a, b) => queuedMs(a) - queuedMs(b)), [deliveries]);
-    const cooking = deliveries.filter(o => o.status === 'preparing').length;
+    const isReady = (o: Order) => o.status === 'ready' || o.status === 'waiting_courier';
+    // Prontos e em preparo, do mais antigo
+    const active = useMemo(() => deliveries.filter(o => isReady(o) || o.status === 'preparing').sort((a, b) => queuedMs(a) - queuedMs(b)), [deliveries]);
+    const ready = active.filter(isReady);
+
+    // Quanto falta para cada um ficar pronto: média da cozinha hoje, ou a estimativa de saída configurada
+    const [now, setNow] = useState(Date.now());
+    useEffect(() => { const t = setInterval(() => setNow(Date.now()), 20000); return () => clearInterval(t); }, []);
+    const { times: kitchen } = useTodayTimes(company.id, active.map(o => o.id + o.status).join(), true);
+    const prep = suggestPrepTime(kitchen)?.minutes ?? prepTimeMinutes(company, 30);
+    const cookLeft = (o: Order) => isReady(o) ? 0 : Math.max(3, Math.round(prep - (now - queuedMs(o)) / 60000));
 
     // Sem posição válida no cadastro, procura o endereço da loja
     const needsStore = !!board && !board.store;
@@ -69,16 +80,14 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const returning = couriers.filter(c => c.status === 'returning').sort((a, b) => (eta[a.id] ?? 999) - (eta[b.id] ?? 999));
     const out = couriers.filter(c => c.status === 'out');
     const off = couriers.filter(c => c.status === 'off');
-    const next = queue[0] || returning[0];
-    const chosen = couriers.find(c => c.id === courierId) || next;
 
-    // Tempos entre a loja e os pedidos prontos
-    const placed = useMemo(() => ready.slice(0, 20).map(o => {
-        // Sem localização: usa a de outro pedido pronto do mesmo bairro, para poder juntar os dois
+    // Tempos entre a loja e os pedidos
+    const placed = useMemo(() => active.slice(0, 20).map(o => {
+        // Sem localização: usa a de outro pedido do mesmo bairro, para poder juntar os dois
         const same = (x: Order) => x !== o && !!o.deliveryAddress?.neighborhood && plainText(x.deliveryAddress?.neighborhood || '') === plainText(o.deliveryAddress.neighborhood);
-        const near = orderPoint(o, store) ? null : ready.find(x => same(x) && orderPoint(x, store));
+        const near = orderPoint(o, store) ? null : active.find(x => same(x) && orderPoint(x, store));
         return { id: o.id, point: orderPoint(o, store) || (near && orderPoint(near, store)) };
-    }).filter((x): x is { id: string; point: Point } => !!x.point), [ready, storeKey]);
+    }).filter((x): x is { id: string; point: Point } => !!x.point), [active, storeKey]);
     const travelKey = storeKey + '|' + placed.map(p => `${p.id}@${p.point.lat},${p.point.lng}`).join('|');
     useEffect(() => {
         if (!store) { setTravel(null); return; }
@@ -89,14 +98,19 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const times = travel?.key === travelKey ? travel : null;
     const nodeOf = (id: string) => { const i = times ? times.ids.indexOf(id) : -1; return i < 0 ? null : i + 1; };
 
-    const plan: Plan | null = useMemo(() => {
-        if (!ready.length) return null;
-        if (!times) return { ids: [ready[0].id], arrivals: [], minutes: 0, saved: 0, skipped: [] };
-        return suggestTrip(ready.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped, node: nodeOf(o.id) })), times.minutes, queue.length);
-    }, [ready, times, queue.length]);
+    // Próximas saídas. Entregador escolhido na mão vai primeiro
+    const waitFor = (c: QueueCourier) => c.status === 'returning' ? eta[c.id] ?? 5 : 0;
+    const manualCourier = couriers.find(c => c.id === courierId);
+    const team = [...(manualCourier ? [{ id: manualCourier.id, at: 0 }] : []), ...[...queue, ...returning].filter(c => c !== manualCourier).map(c => ({ id: c.id, at: waitFor(c) }))];
+    const trips = planTrips(active.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped && isReady(o), node: nodeOf(o.id), eta: cookLeft(o) })), times?.minutes || [[0]], team);
+    const plan = trips[0] || null;
+    const chosen = manualCourier || couriers.find(c => c.id === plan?.courier) || queue[0] || returning[0];
 
-    const selected = (manual ? manual.filter(id => ready.some(o => o.id === id)) : plan?.ids || []);
-    const chosenOrders = selected.map(id => ready.find(o => o.id === id)!).filter(Boolean);
+    const selected = manual ? manual.filter(id => active.some(o => o.id === id)) : plan?.ids || [];
+    const chosenOrders = selected.map(id => active.find(o => o.id === id)!).filter(Boolean);
+    const cookingIn = chosenOrders.filter(o => !isReady(o));
+    const readyIn = chosenOrders.filter(isReady);
+    const leaveIn = Math.max(0, ...chosenOrders.map(cookLeft));
     const located = chosenOrders.every(o => nodeOf(o.id) !== null);
     const trip = times && chosenOrders.length && located ? simulate(chosenOrders.map(o => nodeOf(o.id)!), times.minutes) : null;
     const points = chosenOrders.map(o => orderPoint(o, store)).filter((p): p is Point => !!p);
@@ -121,10 +135,10 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
 
     const pins: MapPin[] = useMemo(() => [
         ...(store ? [{ id: 'loja', ...store, label: 'Loja', title: company.name, kind: 'store' as const }] : []),
-        ...ready.filter(o => !selected.includes(o.id)).map(o => ({ o, p: orderPoint(o, store) })).filter(x => x.p).map(({ o, p }) => ({ id: o.id, ...p!, label: shortId(o), title: `${customer(o)}, ${district(o)}`, kind: 'waiting' as const })),
+        ...active.filter(o => !selected.includes(o.id)).map(o => ({ o, p: orderPoint(o, store) })).filter(x => x.p).map(({ o, p }) => ({ id: o.id, ...p!, label: shortId(o), title: `${customer(o)}, ${district(o)}`, kind: 'waiting' as const, faded: !isReady(o) })),
         ...chosenOrders.map((o, i) => ({ o, i, p: orderPoint(o, store) })).filter(x => x.p).map(({ o, i, p }) => ({ id: o.id, ...p!, label: `${i + 1}ª ${shortId(o)}`, title: `${customer(o)}, ${district(o)}`, kind: 'stop' as const })),
         ...couriers.filter(c => c.status !== 'off' && c.lat !== null && c.lng !== null).map(c => ({ id: c.id, lat: c.lat!, lng: c.lng!, label: c.name.split(' ')[0], title: `${c.name}, posição ${ago(c.positionAge || 0)}`, kind: 'courier' as const, faded: (c.positionAge || 0) > FRESH })),
-    ], [board, ready, selected.join(), storeKey]);
+    ], [board, active, selected.join(), storeKey]);
 
     // Taxa do entregador: pode ser diferente do que o cliente pagou. Não muda o total do pedido
     const [fees, setFees] = useState<Record<string, string>>({});
@@ -151,7 +165,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const courierAction = (id: string, action: string) => act(() => supabase.rpc('dispatch_courier', { p_company: company.id, p_secret: secret, p_courier: id, p_action: action }));
 
     const send = async () => {
-        if (!chosen || !chosenOrders.length) return;
+        if (!chosen || !chosenOrders.length || cookingIn.length) return;
         const list = [...chosenOrders];
         for (const o of list) if (!await saveFee(o)) return;
         const ok = await act(() => supabase.rpc('dispatch_trip', { p_company: company.id, p_secret: secret, p_courier: chosen.id, p_orders: list.map(o => o.id) }),
@@ -159,6 +173,22 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
         if (!ok) return;
         list.forEach(o => notifyCustomerWhatsApp(o, 'delivering', company.id, company.name));
         setManual(null); setCourierId(''); setFees({});
+    };
+
+    // Avisa a cozinha o que fazer primeiro (e desfaz)
+    const names = (list: Order[]) => list.map(shortId).join(list.length === 2 ? ' e ' : ', ');
+    const rushed = cookingIn.length > 0 && cookingIn.every(o => o.rushWith);
+    const rush = async (on: boolean) => {
+        if (busy) return;
+        setBusy(true); setMessage(null);
+        const results = await Promise.all(cookingIn.map(o => {
+            const mates = chosenOrders.filter(x => x !== o);
+            return supabase.from('orders').update({ rushWith: on ? (mates.length ? `sai junto com ${names(mates)}` : 'é a próxima entrega') : null }).eq('id', o.id).select('id');
+        }));
+        setBusy(false);
+        const failed = results.find(x => x.error || !x.data?.length);
+        if (failed) setMessage({ ok: false, text: /rushWith/.test(failed.error?.message || '') ? 'Falta executar no banco o SQL 20261231_zz_prioridade_cozinha.sql.' : 'A cozinha não foi avisada. Tente de novo.' });
+        else setMessage({ ok: true, text: on ? `Cozinha avisada: ${names(cookingIn)} primeiro.` : 'Aviso retirado da cozinha.' });
     };
 
     const toggle = (id: string) => {
@@ -183,7 +213,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
         return `${mine.filter(o => o.courierDeliveredAt).length} de ${mine.length} entregues`;
     };
     const small = 'px-3 py-2 rounded-lg text-xs font-bold border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40';
-    const unlocated = times ? ready.filter(o => nodeOf(o.id) === null).length : 0;
+    const unlocated = times ? active.filter(o => nodeOf(o.id) === null).length : 0;
     const skipped = !manual ? plan?.skipped || [] : [];
     const isApproximate = (o: Order) => o.locationSource === 'bairro' || o.locationSource === 'rua';
 
@@ -201,7 +231,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                 {/* Próxima saída */}
                 <section className={`${card} p-4 xl:order-2`}>
                     <h3 className="font-bold text-gray-900 flex items-center gap-2"><Route className="w-5 h-5 text-red-600" /> Próxima saída</h3>
-                    {!ready.length ? <p className="text-sm text-gray-600 mt-3">Nenhuma entrega pronta.{cooking > 0 && ` ${cooking} em preparo.`}</p> : (
+                    {!active.length ? <p className="text-sm text-gray-600 mt-3">Nenhuma entrega pronta ou em preparo.</p> : (
                         <>
                             <label className="block text-sm font-bold text-gray-700 mt-3">Entregador
                                 <select value={courierId || chosen?.id || ''} onChange={e => setCourierId(e.target.value)} className="w-full mt-1 border border-gray-300 rounded-lg px-3 py-2.5 bg-white font-bold text-gray-900">
@@ -211,14 +241,26 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                             </label>
                             {chosen?.status === 'returning' && <p className="text-sm text-gray-700 mt-2">{eta[chosen.id] ? `Chega em cerca de ${eta[chosen.id]} min.` : 'Ainda está voltando.'}</p>}
 
-                            <p className="text-sm font-bold text-gray-700 mt-4">{manual ? 'Sua escolha' : selected.length > 1 ? 'Sugestão: levar juntos' : 'Sugestão: levar'}</p>
-                            <ol className="mt-2 space-y-2">
+                            {chosenOrders.length > 0 && (
+                                <div className={`mt-4 rounded-xl p-3 border ${cookingIn.length ? 'bg-blue-50 border-blue-200' : 'bg-green-50 border-green-200'}`}>
+                                    <p className="font-bold text-gray-900">
+                                        {manual ? 'Sua escolha' : !cookingIn.length ? (chosenOrders.length > 1 ? `Pode sair agora com os ${chosenOrders.length}` : 'Pode sair agora')
+                                            : readyIn.length ? `Espere ${names(cookingIn)} e mande junto` : `Faça primeiro ${names(cookingIn)}`}
+                                    </p>
+                                    <p className="text-sm text-gray-700 mt-0.5">
+                                        {cookingIn.length ? `Fica${cookingIn.length > 1 ? 'm' : ''} pronto${cookingIn.length > 1 ? 's' : ''} em cerca de ${leaveIn} min.${chosenOrders.length > 1 ? ' Ficam no mesmo caminho.' : ''}`
+                                            : chosenOrders.length > 1 ? 'Ficam no mesmo caminho.' : active.length > 1 ? 'Os outros não compensam nesta viagem.' : 'É a única entrega no momento.'}
+                                    </p>
+                                </div>
+                            )}
+                            <ol className="mt-3 space-y-2">
                                 {chosenOrders.map((o, i) => (
                                     <li key={o.id} className="flex items-start gap-3 bg-gray-50 rounded-lg p-3">
                                         <span className="w-7 h-7 rounded-full bg-red-600 text-white text-sm font-bold flex items-center justify-center shrink-0">{i + 1}</span>
                                         <div className="min-w-0 flex-1 text-sm">
                                             <p className="font-bold text-gray-900 break-words">{shortId(o)} {customer(o)}</p>
-                                            <p className="text-gray-600 break-words">{district(o)}{trip && `, chega em ${Math.max(1, Math.round(trip.arrivals[i]))} min`}</p>
+                                            <p className="text-gray-600 break-words">{district(o)}{trip && `, no cliente em ${Math.max(1, Math.round(leaveIn + trip.arrivals[i]))} min`}</p>
+                                            {!isReady(o) && <p className="text-blue-800 font-bold text-xs mt-0.5">Em preparo, cerca de {cookLeft(o)} min{o.rushWith ? ', cozinha avisada' : ''}</p>}
                                             {!orderPoint(o, store) ? <p className="text-amber-800 font-bold text-xs mt-0.5">Sem localização: confira o endereço</p> : isApproximate(o) && <p className="text-amber-800 font-bold text-xs mt-0.5">Posição aproximada</p>}
                                         </div>
                                         <label className="text-xs font-bold text-gray-600 shrink-0">Entregador ganha
@@ -230,23 +272,44 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                                     </li>
                                 ))}
                             </ol>
-                            {trip && <p className="text-sm text-gray-700 mt-2">Volta em cerca de {Math.round(trip.minutes)} min.{!manual && selected.length > 1 && plan && plan.saved > 0 ? ` Economiza ${plan.saved} min de rua.` : ''}</p>}
-                            {!manual && selected.length === 1 && ready.length > 1 && <p className="text-sm text-gray-600 mt-2">{unlocated > 0 ? `${unlocated === 1 ? '1 pedido está' : `${unlocated} pedidos estão`} sem localização e não ${unlocated === 1 ? 'entra' : 'entram'} na sugestão. Marque abaixo para levar junto.` : 'Os outros prontos não ficam no caminho deste. Para levar mesmo assim, marque abaixo.'}</p>}
-                            {skipped.map(s => { const o = ready.find(x => x.id === s.id); return o && (
-                                <p key={s.id} className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span><b>{shortId(o)} ({district(o)})</b> fica para a próxima saída{s.delay > 0 ? `, com cerca de ${s.delay} min a mais` : ', sem atraso previsto'}. Não será passado de novo.</span></p>); })}
+                            {trip && <p className="text-sm text-gray-700 mt-2">A viagem dura cerca de {Math.round(trip.minutes)} min.{!manual && plan && chosenOrders.length > 1 && Math.round(plan.saved) > 0 ? ` Economiza ${Math.round(plan.saved)} min de rua.` : ''}</p>}
+                            {skipped.map(s => { const o = active.find(x => x.id === s.id); return o && (
+                                <p key={s.id} className="text-sm text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2.5 mt-2 flex gap-2"><AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" /><span><b>{shortId(o)} ({district(o)})</b> fica para outra saída{s.delay > 0 ? `, com cerca de ${s.delay} min a mais` : ', sem atraso previsto'}.</span></p>); })}
+                            {unlocated > 0 && <p className="text-sm text-amber-900 mt-2">{unlocated === 1 ? '1 pedido está' : `${unlocated} pedidos estão`} sem localização e {unlocated === 1 ? 'fica' : 'ficam'} fora das sugestões. Para levar junto, marque abaixo.</p>}
                             {times && !times.exact && placed.length > 0 && <p className="text-xs text-gray-600 mt-2">Tempos estimados em linha reta: o serviço de rotas não respondeu.</p>}
 
-                            <button onClick={send} disabled={busy || !chosen || !chosenOrders.length} className="w-full mt-4 py-3.5 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 disabled:bg-gray-300 disabled:text-gray-600">
-                                {busy ? 'Aguarde...' : !chosen ? 'Escolha um entregador' : `Confirmar saída de ${chosen.name.split(' ')[0]}`}
-                            </button>
+                            {cookingIn.length > 0 ? (
+                                <div className="mt-4 space-y-2">
+                                    {rushed ? <button onClick={() => rush(false)} disabled={busy} className="w-full py-3.5 rounded-xl border border-blue-300 bg-white text-blue-800 font-bold flex items-center justify-center gap-2 disabled:opacity-60"><ChefHat className="w-5 h-5" /> Cozinha avisada. Desfazer</button>
+                                        : <button onClick={() => rush(true)} disabled={busy} className="w-full py-3.5 rounded-xl bg-blue-700 text-white font-bold hover:bg-blue-800 flex items-center justify-center gap-2 disabled:opacity-60"><ChefHat className="w-5 h-5" /> Adiantar {names(cookingIn)} na cozinha</button>}
+                                    {readyIn.length > 0 && <button onClick={() => setManual(readyIn.map(o => o.id))} className="w-full py-3 rounded-xl border border-gray-300 bg-white text-gray-800 font-bold">Sair agora só com {names(readyIn)}</button>}
+                                </div>
+                            ) : (
+                                <button onClick={send} disabled={busy || !chosen || !chosenOrders.length} className="w-full mt-4 py-3.5 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 disabled:bg-gray-300 disabled:text-gray-600">
+                                    {busy ? 'Aguarde...' : !chosen ? 'Escolha um entregador' : `Confirmar saída de ${chosen.name.split(' ')[0]}`}
+                                </button>
+                            )}
+
+                            {!manual && trips.length > 1 && (
+                                <div className="mt-5 pt-4 border-t border-gray-200">
+                                    <p className="text-sm font-bold text-gray-700">Saídas seguintes</p>
+                                    {trips.slice(1).map((t, i) => (
+                                        <div key={t.ids.join()} className="py-3 border-b border-gray-100 last:border-0 text-sm">
+                                            <p className="font-bold text-gray-900">{i + 2}ª saída, em cerca de {Math.max(1, Math.round(t.depart))} min<span className="font-medium text-gray-600"> com {couriers.find(c => c.id === t.courier)?.name.split(' ')[0] || 'quem chegar'}</span></p>
+                                            {t.ids.map(id => active.find(o => o.id === id)!).map(o => <p key={o.id} className="text-gray-700 mt-0.5"><b>{shortId(o)}</b> {district(o)}{!isReady(o) && <span className="text-blue-800">, em preparo</span>}</p>)}
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
 
                             <div className="mt-5 pt-4 border-t border-gray-200">
-                                <div className="flex items-center justify-between"><p className="text-sm font-bold text-gray-700">Prontos, do mais antigo</p>{manual && <button onClick={() => setManual(null)} className="text-sm font-bold text-red-700 underline">Voltar à sugestão</button>}</div>
-                                {ready.map(o => (
+                                <div className="flex items-center justify-between gap-3"><p className="text-sm font-bold text-gray-700">Montar na mão, do mais antigo</p>{manual && <button onClick={() => setManual(null)} className="text-sm font-bold text-red-700 underline">Voltar à sugestão</button>}</div>
+                                {active.map(o => (
                                     <label key={o.id} className="flex items-center gap-3 py-2.5 border-b border-gray-100 last:border-0 cursor-pointer text-sm">
                                         <input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggle(o.id)} className="w-5 h-5 accent-red-600 shrink-0" />
-                                        <span className="min-w-0 flex-1 break-words"><b className="text-gray-900">{shortId(o)}</b> <span className="text-gray-700">{district(o)}</span>{o.dispatchSkipped && <span className="block text-xs font-bold text-amber-800">Já ficou para trás uma vez</span>}</span>
-                                        <span className="text-gray-600 tabular-nums shrink-0">{Math.max(0, Math.round((Date.now() - queuedMs(o)) / 60000))} min</span>
+                                        <span className="min-w-0 flex-1 break-words"><b className="text-gray-900">{shortId(o)}</b> <span className="text-gray-700">{district(o)}</span>{o.dispatchSkipped && isReady(o) && <span className="block text-xs font-bold text-amber-800">Já ficou para trás uma vez</span>}</span>
+                                        <span className={`text-xs font-bold shrink-0 ${isReady(o) ? 'text-green-700' : 'text-blue-800'}`}>{isReady(o) ? 'Pronto' : 'Em preparo'}</span>
+                                        <span className="text-gray-600 tabular-nums shrink-0">{Math.max(0, Math.round((now - queuedMs(o)) / 60000))} min</span>
                                     </label>
                                 ))}
                             </div>
@@ -290,7 +353,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                     <div className="h-[420px] xl:h-[620px]">
                         <Suspense fallback={<div className="h-full flex items-center justify-center text-gray-600"><Loader2 className="w-6 h-6 animate-spin" /></div>}><RouteMap pins={pins} line={line} /></Suspense>
                     </div>
-                    <p className="text-xs text-gray-600 p-3 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 shrink-0" /> Vermelho: a próxima saída. Cinza: outros prontos. Azul: entregadores, mais claro quando a posição é antiga.</p>
+                    <p className="text-xs text-gray-600 p-3 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 shrink-0" /> Vermelho: a próxima saída. Cinza: os outros, mais claro quando em preparo. Azul: entregadores, mais claro quando a posição é antiga.</p>
                 </section>
             </div>
         </div>
