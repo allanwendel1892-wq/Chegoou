@@ -113,16 +113,18 @@ const Sidebar: React.FC<SidebarProps> = ({
   };
 
   const menuItems = [
+    // Operação do dia, na ordem de uso
     { id: ViewState.DASHBOARD, label: 'Dashboard', icon: LayoutDashboard },
     { id: ViewState.POS, label: 'Frente de Caixa (PDV)', icon: MonitorStop },
-    { id: ViewState.CASHIER, label: 'Caixa', icon: Lock },
     { id: ViewState.ORDERS, label: 'Pedidos (Kanban)', icon: ShoppingBag },
     { id: ViewState.DISPATCH, label: 'Entregas', icon: Bike },
-    { id: ViewState.HISTORY, label: 'Histórico', icon: History },
+    { id: ViewState.CASHIER, label: 'Caixa', icon: Lock },
+    // Gestão
+    { id: ViewState.HISTORY, label: 'Histórico', icon: History, divider: true },
     { id: ViewState.MENU, label: 'Cardápio', icon: UtensilsCrossed },
     { id: ViewState.INVENTORY, label: 'Estoque', icon: Package },
-    { id: ViewState.FINANCE, label: 'Financeiro', icon: Wallet },
     { id: ViewState.COUPONS, label: 'Cupons', icon: Ticket },
+    { id: ViewState.FINANCE, label: 'Financeiro', icon: Wallet },
     { id: ViewState.SETTINGS, label: 'Configurações', icon: Settings },
   ];
 
@@ -174,16 +176,17 @@ const Sidebar: React.FC<SidebarProps> = ({
         </div>
 
         {/* Navigation */}
-        <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1.5 no-scrollbar">
+        <nav className="flex-1 overflow-y-auto py-3 md:py-4 px-3 space-y-0.5 md:space-y-1.5 no-scrollbar">
             {menuItems.map((item) => {
               const Icon = item.icon;
               const isActive = currentView === item.id;
               return (
+                <React.Fragment key={item.id}>
+                {item.divider && <div className="h-px bg-gray-200 mx-3 !my-2 md:!my-3" />}
                 <button
-                  key={item.id}
                   onClick={() => { setView(item.id); setIsMobileOpen(false); }}
                   className={`
-                    w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-all duration-200
+                    w-full flex items-center gap-3 px-3 py-2 md:py-2.5 rounded-xl text-sm font-medium transition-all duration-200
                     ${isActive ? 'bg-red-50 text-red-600 shadow-sm' : 'text-gray-500 hover:bg-gray-50 hover:text-gray-900'}
                   `}
                 >
@@ -191,6 +194,7 @@ const Sidebar: React.FC<SidebarProps> = ({
                   {item.label}
                   {isActive && <div className="ml-auto w-1.5 h-1.5 rounded-full bg-red-600"></div>}
                 </button>
+                </React.Fragment>
               );
             })}
         </nav>
