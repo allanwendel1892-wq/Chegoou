@@ -25,7 +25,8 @@ interface CourierViewProps {
   courier: User;
   availableOrders: Order[];
   acceptOrder: (orderId: string) => void;
-  confirmDelivery: (orderId: string, code: string) => void;
+  /** Marca (true) ou desfaz (false) a entrega ao cliente. Não conclui o pedido. */
+  markDelivered: (orderId: string, delivered: boolean) => Promise<boolean>;
   onLogout: () => void;
   withdrawals: WithdrawalRequest[];
   onRequestWithdrawal: (courierId: string, amount: number, orderIds: string[], companyId?: string) => Promise<void> | void;
@@ -131,15 +132,19 @@ const CourierView: React.FC<CourierViewProps> = ({
     courier,
     availableOrders,
     acceptOrder,
-    confirmDelivery,
+    markDelivered,
     onLogout,
     withdrawals,
     onRequestWithdrawal
 }) => {
   const [activeTab, setActiveTab] = useState<'disponiveis' | 'rota' | 'carteira'>('rota');
 
-  // Código de entrega POR PEDIDO (antes era um único estado compartilhado por todos)
-  const [deliveryCodes, setDeliveryCodes] = useState<Record<string, string>>({});
+  const [markingId, setMarkingId] = useState<string | null>(null); // pedido com gravação em andamento
+  const handleMark = async (orderId: string, delivered: boolean) => {
+    if (markingId) return;
+    setMarkingId(orderId);
+    try { await markDelivered(orderId, delivered); } finally { setMarkingId(null); }
+  };
   // Checklist de conferência POR ITEM (controlado: não perde o estado em re-render)
   const [checkedItems, setCheckedItems] = useState<Record<string, boolean>>({});
 
@@ -162,7 +167,7 @@ const CourierView: React.FC<CourierViewProps> = ({
     return (availableOrders || []).filter(o =>
         o.courierId === courier.id &&
         (o.status === 'delivering' || o.status === 'ready')
-    );
+    ).sort((a, b) => Number(!!a.courierDeliveredAt) - Number(!!b.courierDeliveredAt)); // já entregues vão para o fim
   }, [availableOrders, courier.id]);
 
   const openPoolOrders = useMemo(() => {
@@ -557,8 +562,7 @@ const CourierView: React.FC<CourierViewProps> = ({
                     const pMethod = (order.paymentMethod || '').toLowerCase();
                     const isCash = pMethod.includes('cash') || pMethod.includes('dinheiro');
                     const isSettled = !!order.pay;
-                    // TRAVA: pedido em dinheiro cujo caixa ainda não confirmou o acerto
-                    const blockedByCashSettlement = isCash && !isSettled;
+                    const deliveredAt = parseDate(order.courierDeliveredAt);
 
                     const addr: any = parseJson((order as any).deliveryAddress) || {};
                     const parsedItems = parseJson((order as any).items);
@@ -566,13 +570,14 @@ const CourierView: React.FC<CourierViewProps> = ({
                     const whatsappLink = rawPhone ? `https://wa.me/${rawPhone}` : null;
 
                     const coords = customerCoords[phoneKey(order.customerPhone)];
-                    const lat = coords?.lat;
-                    const lng = coords?.lng;
+                    // Localização deste pedido. Só cai na última do cliente se o banco ainda não tem a coluna
+                    const lat = order.locationSource === undefined ? coords?.lat : order.deliveryLat ?? undefined;
+                    const lng = order.locationSource === undefined ? coords?.lng : order.deliveryLng ?? undefined;
+                    const approximate = order.locationSource === 'rua' || order.locationSource === 'bairro';
                     const hasExactCoords = lat !== undefined && lng !== undefined;
                     const addressSearchLink = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${addr.street || ''}, ${addr.number || ''}, ${addr.neighborhood || ''}, ${addr.city || ''}`)}`;
 
                     const items: any[] = Array.isArray(parsedItems) ? parsedItems : [];
-                    const code = deliveryCodes[order.id] || '';
 
                     return (
                     <div key={order.id} className="bg-white rounded-2xl shadow-md border-l-4 border-green-500 overflow-hidden">
@@ -599,6 +604,7 @@ const CourierView: React.FC<CourierViewProps> = ({
                                         <span>
                                             {addr.street}, {addr.number}
                                             <br/>{addr.neighborhood}
+                                            {addr.complement && <><br/><b>{addr.complement}</b></>}
                                         </span>
                                     </p>
                                 </div>
@@ -694,7 +700,7 @@ const CourierView: React.FC<CourierViewProps> = ({
 
                             {/* GPS */}
                             <div className="flex flex-col gap-2 mt-2">
-                                {hasExactCoords && (
+                                {hasExactCoords && !approximate && (
                                     <a
                                         href={`https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}`}
                                         target="_blank"
@@ -717,38 +723,36 @@ const CourierView: React.FC<CourierViewProps> = ({
                             </div>
 
                             <div className="pt-4 border-t border-gray-100">
-                                <label className="text-sm font-bold text-gray-700 mb-2 block">Código de Entrega (se houver):</label>
-                                <div className="flex gap-2">
-                                    <input
-                                        type="text"
-                                        placeholder="Ex: 1234"
-                                        value={code}
-                                        onChange={(e) =>
-                                            setDeliveryCodes(prev => ({ ...prev, [order.id]: e.target.value }))
-                                        }
-                                        disabled={blockedByCashSettlement}
-                                        className="flex-1 border-2 border-gray-200 rounded-xl px-4 py-2 text-center text-lg font-bold tracking-widest focus:border-green-500 outline-none disabled:bg-gray-100 disabled:text-gray-400"
-                                    />
+                                {deliveredAt ? (
+                                    <div className="bg-green-50 border border-green-200 rounded-xl p-3">
+                                        <p className="font-bold text-green-800 flex items-center gap-2">
+                                            <CheckCircle className="w-5 h-5 shrink-0" />
+                                            Entregue às {deliveredAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                                        </p>
+                                        <p className="text-sm text-gray-700 mt-1">
+                                            {isSettled ? 'Pagamento acertado. O restaurante vai concluir o pedido.'
+                                                : isCash ? 'Entregue no caixa todo o dinheiro recebido.'
+                                                : 'Falta o caixa confirmar o pagamento.'}
+                                        </p>
+                                        <button
+                                            onClick={() => handleMark(order.id, false)}
+                                            disabled={markingId !== null}
+                                            className="mt-2 py-2 text-sm font-bold text-gray-600 underline disabled:opacity-50"
+                                        >
+                                            Marquei errado, desfazer
+                                        </button>
+                                    </div>
+                                ) : order.status === 'delivering' ? (
                                     <button
-                                        onClick={() => {
-                                            confirmDelivery(order.id, code);
-                                            setDeliveryCodes(prev => {
-                                                const next = { ...prev };
-                                                delete next[order.id];
-                                                return next;
-                                            });
-                                        }}
-                                        disabled={blockedByCashSettlement}
-                                        className="bg-green-600 text-white px-6 font-bold rounded-xl hover:bg-green-700 transition flex items-center gap-2 disabled:bg-gray-300 disabled:text-gray-500 disabled:cursor-not-allowed"
+                                        onClick={() => handleMark(order.id, true)}
+                                        disabled={markingId !== null}
+                                        className="w-full bg-green-600 text-white py-3.5 font-bold rounded-xl hover:bg-green-700 transition flex items-center justify-center gap-2 disabled:bg-gray-300 disabled:text-gray-600"
                                     >
-                                        <Check className="w-5 h-5" /> Entregue
+                                        {markingId === order.id ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
+                                        Entreguei ao cliente
                                     </button>
-                                </div>
-                                {blockedByCashSettlement && (
-                                    <p className="mt-2 text-xs font-bold text-red-600 flex items-center gap-1.5">
-                                        <AlertTriangle className="w-4 h-4 shrink-0" />
-                                        Aguardando o caixa confirmar o acerto deste pedido.
-                                    </p>
+                                ) : (
+                                    <p className="text-sm font-bold text-gray-600">Aguardando o restaurante liberar a saída.</p>
                                 )}
                             </div>
                         </div>

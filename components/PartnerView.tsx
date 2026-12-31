@@ -23,7 +23,11 @@ import CashFlowView from './CashFlowView';
 import InventoryView from './InventoryView';
 import ProductStockSection from './ProductStockSection';
 import { ProductStockForm, blankStockForm, buildStockArgs, formatQty, loadStockForm, saveStockForm, useStockAvailability } from '../services/stockService';
+import { LOCATION_LABEL, isDeliveryOrder, useOrderLocations } from '../services/mapsService';
 import { printViaBrowser } from '../services/printService';
+
+type PaymentKind = 'cash' | 'pix' | 'card';
+type ChangePayment = (orderId: string, method: PaymentKind, changeFor: number | null) => Promise<boolean>;
 
 interface PartnerViewProps {
   company: Company;
@@ -40,6 +44,7 @@ interface PartnerViewProps {
   onUpdateFullOrder: (order: Order) => void;
   onDeleteOrder: (orderId: string) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
+  onChangePaymentMethod?: ChangePayment;
 }
 
 const COMPANY_CATEGORIES = [
@@ -68,6 +73,62 @@ const getChangeInfo = (o: Order) => {
   return { kind: 'ok' as const, paid, change: diff, missing: 0 };
 };
 
+// --- TROCA DA FORMA DE PAGAMENTO ---
+const PAYMENT_KINDS: { id: PaymentKind; label: string }[] = [{ id: 'cash', label: 'Dinheiro' }, { id: 'pix', label: 'Pix' }, { id: 'card', label: 'Cartão' }];
+
+const paymentKind = (method?: string): PaymentKind | null => {
+  const m = method?.toLowerCase() || '';
+  return /cash|dinheiro/.test(m) ? 'cash' : m.includes('pix') ? 'pix' : /card|cart[aã]o/.test(m) ? 'card' : null;
+};
+
+/** Formas permitidas. Pago online não troca (o estorno depende disso). Em pedido do aplicativo,
+ *  "cartão" é o pagamento online e muda o repasse do restaurante: só alterna dinheiro e Pix. */
+const allowedPayments = (o: Order): PaymentKind[] => {
+  if (o.status === 'delivered' || o.status === 'cancelled') return [];
+  if (o.paymentId || o.paymentStatus === 'approved' || o.paymentStatus === 'refunded') return [];
+  const fromApp = !o.origin && !!o.customerId && o.repasseStatus !== 'ignored';
+  if (!fromApp) return ['cash', 'pix', 'card'];
+  return paymentKind(o.paymentMethod) === 'card' ? [] : ['cash', 'pix'];
+};
+
+const PaymentEditor: React.FC<{ order: Order; options: PaymentKind[]; onSave: ChangePayment; onClose: () => void }> = ({ order, options, onSave, onClose }) => {
+  const [method, setMethod] = useState<PaymentKind | null>(paymentKind(order.paymentMethod));
+  const [change, setChange] = useState(order.changeFor ? String(order.changeFor).replace('.', ',') : '');
+  const [saving, setSaving] = useState(false);
+  const paid = change.trim() ? Number(change.replace(',', '.')) : null;
+  const invalid = method === 'cash' && paid !== null && (!Number.isFinite(paid) || paid < order.total);
+
+  const save = async () => {
+      if (!method || invalid || saving) return;
+      setSaving(true);
+      const ok = await onSave(order.id, method, method === 'cash' ? paid : null);
+      setSaving(false);
+      if (ok) onClose();
+  };
+
+  return (
+      <div onClick={e => e.stopPropagation()} className="bg-white border border-gray-300 rounded-lg p-2.5 space-y-2 cursor-default">
+          <div className="flex gap-1.5" role="group" aria-label="Forma de pagamento">
+              {PAYMENT_KINDS.filter(k => options.includes(k.id)).map(k => (
+                  <button key={k.id} type="button" aria-pressed={method === k.id} onClick={() => setMethod(k.id)}
+                      className={`flex-1 py-1.5 rounded-lg text-xs font-bold border ${method === k.id ? 'bg-gray-900 text-white border-gray-900' : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-50'}`}>{k.label}</button>
+              ))}
+          </div>
+          {method === 'cash' && (
+              <label className="block text-xs font-bold text-gray-700">Troco para quanto? (vazio = sem troco)
+                  <input inputMode="decimal" value={change} onChange={e => setChange(e.target.value.replace(/[^\d.,]/g, ''))} onKeyDown={e => { if (e.key === 'Enter') save(); }}
+                      className="w-full mt-1 border border-gray-300 rounded-lg px-2 py-1.5 text-sm" />
+                  {invalid && <span className="block mt-1 text-red-700">Precisa ser pelo menos R$ {order.total.toFixed(2)}</span>}
+              </label>
+          )}
+          <div className="flex gap-1.5">
+              <button type="button" onClick={onClose} className="flex-1 py-1.5 rounded-lg text-xs font-bold bg-gray-100 text-gray-700 hover:bg-gray-200">Voltar</button>
+              <button type="button" onClick={save} disabled={!method || invalid || saving} className="flex-1 py-1.5 rounded-lg text-xs font-bold bg-red-600 text-white hover:bg-red-700 disabled:bg-gray-300 disabled:text-gray-600">{saving ? 'Salvando...' : 'Salvar'}</button>
+          </div>
+      </div>
+  );
+};
+
 // Luzinha no canto do botão: verde = o agente já imprimiu; cinza = ainda não imprimiu
 const PrintDot: React.FC<{ printed: boolean }> = ({ printed }) => (
   <span
@@ -87,6 +148,7 @@ interface OrderCardProps {
   onPrintOrder: (order: Order, mode?: 'order' | 'label') => void;
   onToggleDeliveryMethod?: (order: Order) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
+  onChangePaymentMethod?: ChangePayment;
 }
 
 // Compara apenas o que realmente importa para este cartão específico, evitando
@@ -102,6 +164,11 @@ const areOrderCardPropsEqual = (prev: OrderCardProps, next: OrderCardProps) => {
           prev.order.customerName !== next.order.customerName ||
           prev.order.customerPhone !== next.order.customerPhone ||
           prev.order.changeFor !== next.order.changeFor ||
+          prev.order.paymentMethod !== next.order.paymentMethod ||
+          prev.order.paymentStatus !== next.order.paymentStatus ||
+          prev.order.deliveryAddress !== next.order.deliveryAddress ||
+          prev.order.locationSource !== next.order.locationSource ||
+          prev.order.courierDeliveredAt !== next.order.courierDeliveredAt ||
           prev.order.timestamp !== next.order.timestamp ||
           prev.order.items !== next.order.items ||
           (prev.order.pay !== next.order.pay) ||
@@ -141,7 +208,7 @@ interface FormattedOrderItem {
   note?: string;
 }
 
-const OrderCard = React.memo(function OrderCard({ order, status, orderChats, products, onClickOrder, onDrop, onOpenChat, onPrintOrder, onToggleDeliveryMethod, onTogglePayment }: OrderCardProps) {
+const OrderCard = React.memo(function OrderCard({ order, status, orderChats, products, onClickOrder, onDrop, onOpenChat, onPrintOrder, onToggleDeliveryMethod, onTogglePayment, onChangePaymentMethod }: OrderCardProps) {
   const hasMessages = orderChats.length > 0;
   const lastMsg = hasMessages ? orderChats[orderChats.length - 1] : null;
   const hasUnread = lastMsg?.senderRole === 'client';
@@ -152,6 +219,8 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
   const table = isRound(order);
   const isPaid = !!order.pay;
   const changeInfo = getChangeInfo(order);
+  const [editingPayment, setEditingPayment] = useState(false);
+  const paymentOptions = !table && onChangePaymentMethod ? allowedPayments(order) : [];
 
   // Motor de cálculo (produto correspondente, agrupamento de opções, regra de
   // divisão de fração de pizza) movido para fora do JSX. Só recalcula quando
@@ -204,7 +273,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
 
   return (
       <div
-          draggable
+          draggable={!editingPayment}
           onDragStart={(e) => {
               e.dataTransfer.setData("orderId", order.id);
               e.dataTransfer.effectAllowed = "move";
@@ -265,6 +334,11 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                       <MapPin className="w-3 h-3 shrink-0 mt-0.5"/> {order.deliveryAddress.street}, {order.deliveryAddress.number} - {order.deliveryAddress.neighborhood}
                   </p>
               )}
+              {!table && isDeliveryOrder(order) && order.locationSource !== undefined && status !== 'delivered' && status !== 'cancelled' && (
+                  <p className={`mt-1 pl-1 text-[11px] font-bold flex items-center gap-1 ${order.locationSource === 'gps' || order.locationSource === 'numero' ? 'text-green-700' : 'text-amber-800'}`}>
+                      <Crosshair className="w-3 h-3 shrink-0" /> {order.locationSource ? LOCATION_LABEL[order.locationSource] : 'Sem localização'}
+                  </p>
+              )}
           </div>
 
           <div className="space-y-2 bg-gray-50 p-2.5 rounded-lg mb-3 border border-gray-100">
@@ -308,6 +382,8 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
           <div className="mb-2">
               {table ? (
                   <p className="text-xs font-bold text-gray-600">Entra na conta da mesa</p>
+              ) : editingPayment && paymentOptions.length > 0 && onChangePaymentMethod ? (
+                  <PaymentEditor order={order} options={paymentOptions} onSave={onChangePaymentMethod} onClose={() => setEditingPayment(false)} />
               ) : pMethod.includes('cash') || pMethod.includes('dinheiro') ? (
                   <div className="flex flex-col gap-1 w-fit max-w-full">
                       <div className="bg-green-100 text-green-800 text-[10px] font-bold px-2 py-1 rounded flex items-center gap-1 border border-green-200 w-fit">
@@ -346,7 +422,17 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
                       Combinado no Chat
                   </div>
               )}
+              {paymentOptions.length > 0 && !editingPayment && (
+                  <button onClick={(e) => { e.stopPropagation(); setEditingPayment(true); }} className="mt-1 py-1 text-xs font-bold text-gray-600 underline hover:text-red-700">Trocar pagamento</button>
+              )}
           </div>
+
+          {status === 'delivering' && order.courierDeliveredAt && (
+              <div className="bg-green-600 text-white text-xs font-bold px-2.5 py-2 rounded-lg mb-2 flex items-start gap-1.5">
+                  <CheckCircle className="w-4 h-4 shrink-0" />
+                  <span>Entregue às {new Date(order.courierDeliveredAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}. {isPaid ? 'Pagamento acertado, pode concluir.' : 'Falta acertar o pagamento.'}</span>
+              </div>
+          )}
 
           {(order as any).customerNotes && (
     <div className="bg-amber-50 text-amber-900 text-[11px] font-bold px-2 py-1.5 rounded mb-2 border border-amber-200 flex gap-1.5 items-start">
@@ -482,11 +568,12 @@ interface KanbanColumnProps {
   products: Product[];
   onToggleDeliveryMethod?: (order: Order) => void;
   onTogglePayment?: (orderId: string, newStatus: boolean) => void;
+  onChangePaymentMethod?: ChangePayment;
 }
 
 const EMPTY_CHATS: ChatMessage[] = [];
 
-const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, items, color, isLast, onClickOrder, onDrop, chats, onOpenChat, onPrintOrder, products, onToggleDeliveryMethod, onTogglePayment }) => {
+const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, items, color, isLast, onClickOrder, onDrop, chats, onOpenChat, onPrintOrder, products, onToggleDeliveryMethod, onTogglePayment, onChangePaymentMethod }) => {
   const [isOver, setIsOver] = useState(false);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -536,6 +623,7 @@ const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, i
                   onPrintOrder={onPrintOrder}
                   onToggleDeliveryMethod={onToggleDeliveryMethod}
                   onTogglePayment={onTogglePayment}
+                  onChangePaymentMethod={onChangePaymentMethod}
               />
           ))}
           {items.length === 0 && (
@@ -984,7 +1072,7 @@ const PRODUCT_FIELD_CLS = 'w-full bg-gray-50 border border-gray-200 rounded-xl p
 
 const PartnerView: React.FC<PartnerViewProps> = ({ 
     company, orders, products, updateOrderStatus, updateCompany, onAddProduct, onUpdateProduct, onDeleteProduct, onLogout,
-    chats, onSendMessage, onUpdateFullOrder, onDeleteOrder, onTogglePayment
+    chats, onSendMessage, onUpdateFullOrder, onDeleteOrder, onTogglePayment, onChangePaymentMethod
 }) => {
   const [view, setView] = useState<ViewState>(company.adminPin ? ViewState.POS : ViewState.DASHBOARD);
   const [isUnlocked, setIsUnlocked] = useState(!company.adminPin);
@@ -2014,6 +2102,13 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       onTogglePayment?.(orderId, newStatus);
   }, [onTogglePayment]);
 
+  useOrderLocations(company, orders);
+
+  // A função do App muda a cada render; a ref mantém esta estável para os cards não re-renderizarem
+  const changePaymentRef = useRef(onChangePaymentMethod);
+  changePaymentRef.current = onChangePaymentMethod;
+  const handleChangePayment = useCallback<ChangePayment>(async (...args) => await changePaymentRef.current?.(...args) ?? false, []);
+
   const addGroup = () => {
       const newGroup: ProductGroup = {
           id: Date.now().toString(),
@@ -2911,6 +3006,7 @@ delete updated.mapLink;
                                 products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                             />
                             <KanbanColumn 
                                  title="Pendentes" 
@@ -2925,6 +3021,7 @@ delete updated.mapLink;
                                 products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                              />
                             <KanbanColumn 
                                 title="Em Preparo" 
@@ -2939,6 +3036,7 @@ delete updated.mapLink;
                                 products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                              />
                             <KanbanColumn 
                                 title="Pronto" 
@@ -2953,6 +3051,7 @@ delete updated.mapLink;
                                  products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                             />
                             <KanbanColumn 
                                  title="Em Entrega" 
@@ -2967,6 +3066,7 @@ delete updated.mapLink;
                                  products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                             />
                             <KanbanColumn 
                                  title="Concluídos" 
@@ -2981,6 +3081,7 @@ delete updated.mapLink;
                                 products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                               />
                             <KanbanColumn 
                                 title="Cancelados" 
@@ -2996,6 +3097,7 @@ delete updated.mapLink;
                                  products={products}
                                 onToggleDeliveryMethod={handleToggleDeliveryMethod}
                                 onTogglePayment={handleTogglePayment}
+                                onChangePaymentMethod={handleChangePayment}
                             />
                         </div>
                     </div>

@@ -1089,7 +1089,9 @@ const App: React.FC = () => {
           }
       }
       
-      const { error } = await supabase.from('users').update(updatedUser).eq('id', updatedUser.id);
+      // A localização do cliente é gravada pelo n8n: regravar a antiga daqui faria ela parecer recém-enviada
+      const { latitude: _la, longitude: _lo, locationReceivedAt: _lr, ...userToSave } = updatedUser as any;
+      const { error } = await supabase.from('users').update(userToSave).eq('id', updatedUser.id);
       
       if (!error) {
         setUsers(users.map(u => u.id === updatedUser.id ? updatedUser : u));
@@ -1621,6 +1623,39 @@ const App: React.FC = () => {
   };
 
   /**
+   * Entregador marca (ou desfaz) a entrega ao cliente. Só grava a hora: o pedido continua
+   * "Em Entrega" até o restaurante acertar o pagamento e concluir.
+   * Quem define a hora é o banco (gatilho em 20261231_entregue_pelo_entregador.sql).
+   */
+  const handleCourierDelivered = async (orderId: string, delivered: boolean): Promise<boolean> => {
+      if (!currentUser) return false;
+      const { data, error } = await supabase.from('orders')
+          .update({ courierDeliveredAt: delivered ? new Date().toISOString() : null })
+          .eq('id', orderId).eq('courierId', currentUser.id).eq('status', 'delivering')
+          .select('id, courierDeliveredAt');
+      if (error || !data?.length) {
+          if (error) console.error("Falha ao marcar entrega:", error);
+          alert(error ? "Não foi possível salvar. Verifique a conexão e tente de novo." : "Este pedido não está mais na sua rota.");
+          syncActiveOrders();
+          return false;
+      }
+      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, courierDeliveredAt: data[0].courierDeliveredAt } : o));
+      return true;
+  };
+
+  /** Troca a forma de pagamento pelo Kanban. Só mexe nessas duas colunas. */
+  const handleChangePaymentMethod = async (orderId: string, paymentMethod: 'cash' | 'pix' | 'card', changeFor: number | null): Promise<boolean> => {
+      const { data, error } = await supabase.from('orders').update({ paymentMethod, changeFor }).eq('id', orderId).select('id');
+      if (error || !data?.length) {
+          console.error("Falha ao trocar forma de pagamento:", error);
+          alert("Não foi possível trocar a forma de pagamento. Verifique a conexão e tente de novo.");
+          return false;
+      }
+      setOrders(prev => prev.map(o => o.id === orderId ? { ...o, paymentMethod, changeFor: changeFor ?? undefined } : o));
+      return true;
+  };
+
+  /**
    * Cancelamento solicitado pelo usuário ou restaurante
    */
   const handleCancelOrder = async (orderId: string) => {
@@ -1645,8 +1680,8 @@ const App: React.FC = () => {
    */
   const handleUpdateFullOrder = async (updatedOrder: Order) => {
     setOrders(prev => prev.map(o => o.id === updatedOrder.id ? updatedOrder : o));
-    // etiqueta_impressa* e comanda_impressa* pertencem ao agente de impressão: nunca regravar com o valor (possivelmente velho) do estado local
-    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, comanda_impressa: _e3, comanda_impressa_em: _e4, ...orderToSave } = updatedOrder as any;
+    // courierDeliveredAt pertence ao app do entregador; delivery*/locationSource ao banco e à busca de endereço; etiqueta_impressa* e comanda_impressa* pertencem ao agente de impressão: nunca regravar com o valor (possivelmente velho) do estado local
+    const { etiqueta_impressa: _e1, etiqueta_impressa_em: _e2, comanda_impressa: _e3, comanda_impressa_em: _e4, courierDeliveredAt: _e5, deliveryLat: _e6, deliveryLng: _e7, locationSource: _e8, ...orderToSave } = updatedOrder as any;
     const { error } = await supabase.from('orders').update(orderToSave).eq('id', updatedOrder.id);
     if (error) {
         console.error("Falha ao salvar pedido:", error);
@@ -1998,6 +2033,7 @@ const App: React.FC = () => {
                 onUpdateFullOrder={handleUpdateFullOrder}
                 onDeleteOrder={handleDeleteOrder}
                 onTogglePayment={handleTogglePayment}
+                onChangePaymentMethod={handleChangePaymentMethod}
             />;
         }
         break;
@@ -2006,7 +2042,7 @@ const App: React.FC = () => {
             courier={currentUser} 
             availableOrders={orders} 
             acceptOrder={handleCourierAcceptOrder}
-            confirmDelivery={(id, code) => updateOrderStatus(id, 'delivered')}
+            markDelivered={handleCourierDelivered}
             onLogout={handleLogout}
             withdrawals={withdrawals.filter(w => w.userId === currentUser.id)}
             onRequestWithdrawal={handleCourierRequestWithdrawal}

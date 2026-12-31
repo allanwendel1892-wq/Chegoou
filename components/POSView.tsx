@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import DeliveryAddressFields, { DeliveryForm, emptyDelivery } from './DeliveryAddressFields';
 import { Product, Company, Order, ProductOption } from '../types';
 import { Search, ShoppingCart, Plus, Trash2, X, User, Phone, CreditCard, Banknote, Store, ChevronRight, Utensils } from 'lucide-react';
 import SalonView from './SalonView';
@@ -38,6 +39,8 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
     const [paymentMethod, setPaymentMethod] = useState<'cash' | 'pix' | 'card'>('cash');
     const [changeFor, setChangeFor] = useState<number | ''>('');
     const [deliveryFeeInput, setDeliveryFeeInput] = useState<number | ''>('');
+
+    const [delivery, setDelivery] = useState<DeliveryForm>(emptyDelivery);
 
     const [isMobileCartOpen, setIsMobileCartOpen] = useState(false);
     const [selectedProduct, setSelectedProduct] = useState<Product | null>(null);
@@ -213,6 +216,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
 
     const handleCheckout = () => {
         if (cart.length === 0) return alert("O carrinho está vazio!");
+        if (deliveryMethod === 'delivery' && (!delivery.street.trim() || !delivery.neighborhood.trim())) return alert("Preencha a rua e o bairro da entrega.");
 
         const finalCustomerName = customerName.trim() !== '' ? customerName.trim() : 'Cliente Balcão';
         const formattedPhone = formatPhoneNumber(customerPhone);
@@ -240,6 +244,10 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
             serviceFee: 0,
             total,
             deliveryMethod,
+            deliveryAddress: deliveryMethod === 'delivery' ? {
+                street: delivery.street.trim(), number: delivery.number.trim() || 'S/N', complement: delivery.complement.trim(), neighborhood: delivery.neighborhood.trim(),
+                city: company.address?.city || '', zipCode: '', lat: 0, lng: 0
+            } : undefined,
             paymentMethod,
             changeFor: changeFor ? Number(changeFor) : undefined,
             status: 'pending',
@@ -254,6 +262,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
         setCustomerPhone('');
         setChangeFor('');
         setDeliveryFeeInput('');
+        setDelivery(emptyDelivery);
         setDeliveryMethod('pickup');
         setIsMobileCartOpen(false);
     };
@@ -422,6 +431,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
                                 <div>
                                     {deliveryMethod === 'delivery' && (
                                     <div className="mb-4">
+                                        <DeliveryAddressFields company={company} value={delivery} onChange={setDelivery} onFee={setDeliveryFeeInput} />
                                         <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Taxa de Entrega (R$)</label>
                                         <input
                                             type="number"
@@ -530,6 +540,7 @@ const POSView: React.FC<POSViewProps> = ({ products, company, onPlaceOrder, roun
                             <div>
                                 {deliveryMethod === 'delivery' && (
                                     <div className="mb-4">
+                                        <DeliveryAddressFields company={company} value={delivery} onChange={setDelivery} onFee={setDeliveryFeeInput} />
                                         <label className="font-bold text-gray-800 text-xs uppercase tracking-wide mb-2 block">Taxa de Entrega (R$)</label>
                                         <input
                                             type="number"

@@ -230,4 +230,10 @@ export enum ViewState {
 export interface Order {
   // ... suas propriedades existentes
   mapLink?: string;
+  /** Hora em que o entregador marcou "Entreguei". O pedido segue em rota até o restaurante concluir. */
+  courierDeliveredAt?: string | null;
+  /** Onde entregar. gps = enviada pelo cliente; as outras vêm da busca do endereço. */
+  deliveryLat?: number | null;
+  deliveryLng?: number | null;
+  locationSource?: 'gps' | 'numero' | 'rua' | 'bairro' | null;
 }

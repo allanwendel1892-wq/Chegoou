@@ -404,7 +404,7 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId, managerPin }) 
           name: String(o.customerName ?? '').trim(),
           phoneRaw: String(o.customerPhone ?? ''),
           pKey: phoneKey(o.customerPhone),
-          prepMin: method === 'delivery' && String(o.status ?? '').toLowerCase() === 'delivered' ? calcPrep(o.completedAt || o.readyAt, d) : null,
+          prepMin: method === 'delivery' && String(o.status ?? '').toLowerCase() === 'delivered' ? calcPrep(o.courierDeliveredAt || o.completedAt || o.readyAt, d) : null,
         };
       })
       .filter((o): o is POrder => o !== null);

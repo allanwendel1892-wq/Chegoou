@@ -141,6 +141,7 @@ const OrderDetailModal: React.FC<Props> = ({ order, onClose }) => {
         { label: 'Entrou na fila', at: pick(order, 'queuedAt') },
         { label: 'Ficou pronto', at: pick(order, 'kitchenReadyAt', 'readyAt') },
         { label: 'Saiu para entrega', at: pick(order, 'dispatchedAt') },
+        { label: 'Entregue ao cliente', at: pick(order, 'courierDeliveredAt') },
         { label: order.status === 'cancelled' ? 'Cancelado' : 'Concluído', at: pick(order, 'completedAt') },
     ].filter(t => t.at && dateTime(t.at));
 
