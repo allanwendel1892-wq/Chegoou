@@ -282,7 +282,7 @@ def run_osrm():
         changed.clear()
         cities, boxes = city_boxes()
         if cities and (not current.exists() or json.loads(current.read_text())['cities'] != cities):
-            key = '|'.join(cities + STATES)
+            key = '|'.join(['v3', *cities, *STATES])   # versão nova do serviço: zera as tentativas
             saved = json.loads(tries.read_text()) if tries.exists() else {}
             count = saved.get('count', 0) if saved.get('key') == key else 0
             if count < MAX_ATTEMPTS:
