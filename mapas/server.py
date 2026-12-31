@@ -1,14 +1,15 @@
-"""Chegoou Mapas: um serviço só para todos os restaurantes. Usa apenas a biblioteca padrão do Python.
+"""Chegoou Mapas: um serviço só para todos os restaurantes. 
 
   GET /geocode?cidade=&bairro=&rua=&numero=   endereço -> coordenada (dados do Censo 2022, IBGE)
   GET /route/v1/driving/lng,lat;lng,lat       rota (OSRM)
   GET /table/v1/driving/lng,lat;...           tempo entre todos os pontos (OSRM)
   GET /health                                 situação do serviço
 
-Na primeira vez baixa o mapa da região e prepara as rotas. Os endereços de cada cidade são
+Na primeira vez baixa o mapa da região, recorta os ESTADOS atendidos e prepara as rotas. Os endereços de cada cidade são
 baixados quando o primeiro pedido dela aparece (ou antes, com a variável CIDADES).
+A biblioteca osmium recorta o mapa e a osrm-bindings traz o OSRM.
 """
-import csv, difflib, html, io, json, math, os, re, sqlite3, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
+import csv, difflib, html, io, json, math, os, re, sqlite3, shutil, subprocess, threading, time, unicodedata, urllib.error, urllib.parse, urllib.request, zipfile
 from collections import defaultdict, deque
 from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -119,6 +120,7 @@ def import_city(city):
         con.execute('insert or replace into cities values (?,?,?)', (city, code, city))
     con.close(); names.cache_clear()
     log(city, 'pronta:', len(groups), 'endereços')
+    changed.set()
 
 city_state, city_lock, city_worker = {}, threading.Lock(), threading.Semaphore(1)
 def ensure_city(city):
@@ -198,38 +200,105 @@ def osrm_bin(name):
     import osrm
     return str(Path(osrm.__file__).parent / 'bin' / name)
 
+# Preparar o Nordeste inteiro passa de 8 GB de memória. Por isso: 1) guarda só as ruas dos estados atendidos;
+# 2) prepara as rotas apenas em volta das cidades carregadas, e refaz sozinho quando entra cidade nova.
+# Retângulo de cada estado (oeste, sul, leste, norte), com folga.
+BOXES = {'PE': (-41.6, -9.8, -34.6, -7.0), 'PB': (-39.0, -8.5, -34.6, -5.8), 'AL': (-38.4, -10.7, -35.0, -8.6), 'SE': (-38.4, -11.8, -36.2, -9.3), 'RN': (-38.8, -7.2, -34.8, -4.6),
+         'CE': (-41.6, -8.1, -37.0, -2.6), 'PI': (-46.2, -11.1, -40.2, -2.5), 'MA': (-49.0, -10.5, -41.6, -0.9), 'BA': (-46.8, -18.6, -37.2, -8.3)}
+MARGIN = 0.2                                      # graus em volta da cidade, cerca de 22 km
+changed = threading.Event()                       # entrou cidade nova
+
+def crop(source, target, boxes):
+    """Só as ruas dentro dos retângulos. Lê o arquivo aos poucos, com pouca memória."""
+    import osmium
+    inside, ways, nodes = osmium.IdTracker(), osmium.IdTracker(), osmium.IdTracker()
+    for o in osmium.FileProcessor(str(source), osmium.osm.NODE | osmium.osm.WAY):
+        if o.is_node():
+            x, y = o.lon, o.lat
+            if not boxes or any(w <= x <= e and s <= y <= n for w, s, e, n in boxes): inside.add_node(o.id)
+        elif 'highway' in o.tags and inside.contains_any_references(o):
+            ways.add_way(o.id); nodes.add_references(o)
+    part = target.with_name('parcial-' + target.name); part.unlink(missing_ok=True)
+    with osmium.SimpleWriter(str(part)) as out:
+        for o in osmium.FileProcessor(str(source), osmium.osm.NODE).with_filter(nodes.id_filter()): out.add_node(o)
+        for o in osmium.FileProcessor(str(source), osmium.osm.WAY).with_filter(ways.id_filter()): out.add_way(o)
+    part.replace(target)
+
+def region_file(folder):
+    """Ruas dos estados atendidos. Baixa o mapa uma vez só."""
+    key, region, origin = '|'.join([MAP_URL, *STATES]), folder / 'estados.osm.pbf', folder / 'estados.txt'
+    if region.exists() and origin.exists() and origin.read_text() == key: return region
+    source, downloaded = folder / ('mapa.osm.pbf' if MAP_URL.endswith('.pbf') else 'mapa.osm'), folder / 'origem'
+    if not source.exists() or not downloaded.exists() or downloaded.read_text() != MAP_URL:
+        routing['state'] = 'downloading'; log('Baixando o mapa')
+        part = folder / 'parcial'
+        with fetch(MAP_URL) as r, open(part, 'wb') as f:
+            size = int(r.headers.get('Content-Length') or 0)
+            while chunk := r.read(1 << 20): f.write(chunk)
+        if size and part.stat().st_size != size: raise RuntimeError('download do mapa incompleto')
+        part.replace(source); downloaded.write_text(MAP_URL)
+    routing['state'] = 'preparing'; log('Separando as ruas de', ', '.join(STATES))
+    crop(source, region, [BOXES[s] for s in STATES if s in BOXES])
+    origin.write_text(key); source.unlink(missing_ok=True); downloaded.unlink(missing_ok=True)
+    return region
+
+def city_boxes():
+    con = db()
+    rows = con.execute('select city, min(lng), min(lat), max(lng), max(lat) from addresses group by city order by city').fetchall(); con.close()
+    return [r[0] for r in rows], [(w - MARGIN, s - MARGIN, e + MARGIN, n + MARGIN) for _, w, s, e, n in rows]
+
+def build(folder, cities, boxes):
+    """Prepara em uma pasta nova; a atual continua atendendo até esta ficar pronta."""
+    import osrm
+    region = region_file(folder)
+    new = folder / f'rotas-{int(time.time())}'; new.mkdir()
+    cut, graph = new / 'recorte.osm.pbf', new / 'mapa.osrm'
+    log('Recortando em volta de', ', '.join(cities)); crop(region, cut, boxes)
+    log('Recorte com', round(cut.stat().st_size / 1e6, 1), 'MB')
+    profile = Path(osrm.__file__).parent / 'share' / 'profiles' / 'car.lua'
+    for command in (['osrm-extract', '-t', THREADS, '-p', str(profile), '--output', str(graph), str(cut)], ['osrm-partition', '-t', THREADS, str(graph)], ['osrm-customize', '-t', THREADS, str(graph)]):
+        log('Preparando rotas:', command[0])
+        subprocess.run([osrm_bin(command[0]), *command[1:]], check=True, stdout=subprocess.DEVNULL)
+    cut.unlink()
+    (folder / 'atual.json').write_text(json.dumps({'folder': new.name, 'cities': cities}))
+    return new
+
 def run_osrm():
-    folder, graph = DATA / 'osrm', DATA / 'osrm' / 'mapa.osrm'
-    folder.mkdir(parents=True, exist_ok=True)
-    done, tries = folder / 'pronto', folder / 'tentativas'
-    try:
-        if not done.exists() or done.read_text() != MAP_URL:
-            count = int(tries.read_text()) if tries.exists() else 0
-            if count >= MAX_ATTEMPTS: raise RuntimeError('a preparação do mapa já falhou 2 vezes (provável falta de memória). Apague /data/osrm/tentativas para tentar de novo')
-            tries.write_text(str(count + 1))
-            import osrm
-            source = folder / ('mapa.osm.pbf' if MAP_URL.endswith('.pbf') else 'mapa.osm')
-            origin = folder / 'origem'
-            if not source.exists() or not origin.exists() or origin.read_text() != MAP_URL:
-                routing['state'] = 'downloading'; log('Baixando o mapa')
-                part = folder / 'parcial'
-                with fetch(MAP_URL) as r, open(part, 'wb') as f:
-                    size = int(r.headers.get('Content-Length') or 0)
-                    while chunk := r.read(1 << 20): f.write(chunk)
-                if size and part.stat().st_size != size: tries.write_text(str(count)); raise RuntimeError('download do mapa incompleto')
-                part.rename(source); origin.write_text(MAP_URL)
-            routing['state'] = 'preparing'
-            profile = Path(osrm.__file__).parent / 'share' / 'profiles' / 'car.lua'
-            for command in (['osrm-extract', '-t', THREADS, '-p', str(profile), str(source)], ['osrm-partition', '-t', THREADS, str(graph)], ['osrm-customize', '-t', THREADS, str(graph)]):
-                log('Preparando rotas:', command[0])
-                subprocess.run([osrm_bin(command[0]), *command[1:]], check=True, stdout=subprocess.DEVNULL)
-            done.write_text(MAP_URL); tries.unlink(missing_ok=True); source.unlink(missing_ok=True)
-    except Exception as e:
-        routing.update(state='error', error=str(e)); log('Rotas indisponíveis:', e); return
+    folder = DATA / 'osrm'; folder.mkdir(parents=True, exist_ok=True)
+    current, tries = folder / 'atual.json', folder / 'tentativas.json'
+    process = None
+    def clean():                                  # sobras de versões e tentativas anteriores
+        keep = json.loads(current.read_text())['folder'] if current.exists() else None
+        for item in folder.iterdir():
+            if item.is_dir() and item.name != keep: shutil.rmtree(item, ignore_errors=True)
+            elif item.name.startswith('mapa.osrm') or item.name in ('pronto', 'tentativas'): item.unlink()
+    def start():
+        info = json.loads(current.read_text())
+        routing.pop('error', None); routing.update(state='ready', cidades=info['cities']); log('Rotas prontas')
+        return subprocess.Popen([osrm_bin('osrm-routed'), '--algorithm', 'mld', '-t', THREADS, '-i', '127.0.0.1', '-p', str(OSRM_PORT), '--max-table-size', '100', str(folder / info['folder'] / 'mapa.osrm')], stdout=subprocess.DEVNULL)
+    clean()
+    if current.exists(): process = start()
     while True:
-        process = subprocess.Popen([osrm_bin('osrm-routed'), '--algorithm', 'mld', '-t', THREADS, '-i', '127.0.0.1', '-p', str(OSRM_PORT), '--max-table-size', '100', str(graph)], stdout=subprocess.DEVNULL)
-        routing['state'] = 'ready'; log('Rotas prontas')
-        process.wait(); routing['state'] = 'restarting'; log('OSRM parou, reiniciando'); time.sleep(3)
+        changed.clear()
+        cities, boxes = city_boxes()
+        if cities and (not current.exists() or json.loads(current.read_text())['cities'] != cities):
+            key = '|'.join(cities + STATES)
+            saved = json.loads(tries.read_text()) if tries.exists() else {}
+            count = saved.get('count', 0) if saved.get('key') == key else 0
+            if count < MAX_ATTEMPTS:
+                tries.write_text(json.dumps({'key': key, 'count': count + 1}))
+                try:
+                    build(folder, cities, boxes); tries.unlink(missing_ok=True)
+                    if process: process.terminate(); process.wait()
+                    clean(); process = start()
+                except Exception as e:
+                    log('Falha ao preparar rotas:', e); routing['error'] = str(e)
+                    if not process: routing['state'] = 'error'
+            elif not process: routing.update(state='error', error=routing.get('error') or 'a preparação já falhou 2 vezes. Apague /data/osrm/tentativas.json para tentar de novo')
+        elif not cities: routing['state'] = 'waiting_city'
+        for _ in range(60):                       # confere o OSRM a cada 5 s e as cidades a cada 5 min ou quando entra uma nova
+            if changed.wait(5): break
+            if process and process.poll() is not None: log('OSRM parou, reiniciando'); process = start()
 
 # ------------------------------------------------------------------ HTTP
 hits, hits_lock = defaultdict(deque), threading.Lock()

@@ -16,7 +16,7 @@ Um serviço só, para todos os restaurantes: calcula rotas (OSRM, mapa do OpenSt
 6. **Domains**: porta `8080`, com HTTPS.
 7. **Deploy**, de preferência com o restaurante fechado.
 
-Na primeira vez ele baixa o mapa do Nordeste (cerca de 430 MB) e prepara as rotas.
+Na primeira vez ele baixa o mapa do Nordeste (cerca de 430 MB) e prepara as rotas só em volta das cidades carregadas, para gastar pouca memória. Quando entra uma cidade nova, ele refaz sozinho, sem parar as rotas atuais.
 
 ## Conferir
 
