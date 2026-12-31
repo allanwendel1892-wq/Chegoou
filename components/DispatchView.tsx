@@ -229,7 +229,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                 {/* Fila */}
                 <section className={`${card} p-4 xl:order-1`}>
                     <h3 className="font-bold text-gray-900 flex items-center gap-2"><Bike className="w-5 h-5 text-red-600" /> Entregadores</h3>
-                    {!couriers.length && <p className="text-sm text-gray-600 mt-3">Nenhum entregador vinculado. Vincule em Configurações ou Financeiro.</p>}
+                    {!couriers.length && <p className="text-sm text-gray-600 mt-3">Nenhum entregador vinculado. Vincule em Financeiro.</p>}
                     {couriers.length > 0 && !queue.length && <p className="text-sm text-gray-600 mt-3">Ninguém na fila. Quando o entregador chegar, toque em "Chegou".</p>}
                     {queue.map((c, i) => (
                         <div key={c.id} className="flex items-center gap-2 py-3 border-b border-gray-100">

@@ -67,7 +67,7 @@ const RouteMap: React.FC<{ pins: MapPin[]; line: [number, number][] }> = ({ pins
 
     return (
         <div className="relative w-full h-full bg-gray-200">
-            <div ref={box} className="absolute inset-0" />
+            <div ref={box} className="w-full h-full" />
             {failed && <p className="absolute inset-0 flex items-center justify-center text-sm font-bold text-gray-700 p-6 text-center">O mapa não abriu neste aparelho. A fila e as sugestões continuam funcionando.</p>}
         </div>
     );
