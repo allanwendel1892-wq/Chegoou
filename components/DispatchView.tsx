@@ -281,11 +281,11 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
 
             <section className={`${card} px-4 py-3`} aria-label="Tempos usados nas sugestões">
                 <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
-                    {[['Estimativa (máximo)', ceiling, true], ['Cozinha', means.kitchen.value, means.kitchen.today], ['Entrega', means.delivery.value, means.delivery.today], ['Geral', means.total.value, means.total.today]].map(([label, value, isToday]: any, i) => (
+                    {[['Prazo de entrega', ceiling, true], ['Cozinha', means.kitchen.value, means.kitchen.today], ['Entrega', means.delivery.value, means.delivery.today], ['Geral', means.total.value, means.total.today]].map(([label, value, isToday]: any, i) => (
                         <div key={label}><dt className="text-xs text-gray-600">{label}{i > 0 && value !== null && (isToday ? ', hoje' : ', 7 dias')}</dt><dd className={`text-lg font-bold ${i === 3 && late ? 'text-red-700' : 'text-gray-900'}`}>{formatMinutes(value)}</dd></div>
                     ))}
                 </dl>
-                {late && <p className="text-sm text-red-800 font-bold mt-2">O tempo geral passou da estimativa. As sugestões só juntam pedidos já prontos. Se a estimativa não é mais real, ajuste no Kanban.</p>}
+                {late && <p className="text-sm text-red-800 font-bold mt-2">O tempo geral passou do prazo de entrega. As sugestões só juntam pedidos já prontos. Se o prazo não é mais real, ajuste no Kanban.</p>}
             </section>
 
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,420px)_minmax(0,1fr)]">

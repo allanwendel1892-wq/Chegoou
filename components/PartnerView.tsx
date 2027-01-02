@@ -2060,7 +2060,7 @@ const PartnerView: React.FC<PartnerViewProps> = ({
           setTimeout(() => setEstimativaSaved(false), 2000);
       } catch (e: any) {
           console.error('Erro ao salvar estimativaTempo:', e);
-          alert('Erro ao salvar estimativa de tempo: ' + (e.message || 'tente novamente.'));
+          alert('Erro ao salvar o prazo de entrega: ' + (e.message || 'tente novamente.'));
       } finally {
           setSavingEstimativa(false);
       }
@@ -3018,11 +3018,11 @@ delete updated.mapLink;
                              <a href="/painel" target="_blank" rel="noreferrer" className="px-4 py-2 bg-white rounded-lg border border-gray-200 text-sm font-bold text-gray-700 hover:bg-gray-50 flex items-center gap-2"><Store className="w-5 h-5 text-red-600" /> Painel de senhas</a>
                              <div
                                  className="px-4 py-2 bg-white rounded-lg border border-gray-200 flex items-center gap-3"
-                                 title="Estimativa de tempo (em minutos) exibida para os clientes sobre a saída dos pedidos"
+                                 title="Minutos desde a chegada do pedido até o cliente receber (na retirada, até ficar pronto)"
                              >
                                  <div className="bg-orange-50 p-2 rounded-lg"><Clock className="w-5 h-5 text-orange-600" /></div>
                                  <div>
-                                     <p className="text-[10px] font-bold text-gray-400 uppercase leading-none">Estimativa de saída</p>
+                                     <p className="text-[10px] font-bold text-gray-400 uppercase leading-none">Prazo de entrega</p>
                                      <div className="flex items-center gap-1.5 mt-1">
                                          <input
                                              type="text"

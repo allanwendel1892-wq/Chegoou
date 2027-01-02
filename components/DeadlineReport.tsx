@@ -152,7 +152,7 @@ const DeadlineReport: React.FC<{ companyId: string; mode: 'delays' | 'couriers' 
             <div className={panel}>
                 <label htmlFor="deadline-period" className="block text-sm font-bold text-gray-700 mb-1">Período</label>
                 <select id="deadline-period" value={period} onChange={e => { setPeriod(e.target.value); setStage('all'); }} className="border border-gray-300 rounded-lg px-3 py-2 text-sm bg-white">{PERIODS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}</select>
-                <p className="text-sm text-gray-600 mt-2">O dia vai das 5h às 5h. O prazo é a estimativa de saída que valia quando o pedido chegou{list.some(m => !m.order.promisedMinutes) ? '. Pedidos anteriores a este controle usam a estimativa atual' : ''}.</p>
+                <p className="text-sm text-gray-600 mt-2">O dia vai das 5h às 5h. O prazo é o "Prazo de entrega" do Kanban que valia quando o pedido chegou{list.some(m => !m.order.promisedMinutes) ? '. Pedidos anteriores a este controle usam o prazo atual' : ''}.</p>
             </div>
             {error === 'nosql' ? <p className="text-sm font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-xl p-4">Falta executar no banco o SQL 20270102_prazos_pedidos.sql.</p>
                 : error ? <div className={panel}><p className="text-sm text-gray-700 mb-3">Não foi possível carregar o relatório.</p><button onClick={() => setAttempt(a => a + 1)} className="px-4 py-2 rounded-lg bg-gray-900 text-white text-sm font-bold">Tentar de novo</button></div>
