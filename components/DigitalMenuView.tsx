@@ -12,7 +12,7 @@ import { supabase } from '../services/supabaseClient';
 import { prepTimeLabel } from '../services/salonService';
 import QuantityStepper from './QuantityStepper';
 import { optionLeft, sellLimit, unitsLeft, useStockAvailability } from '../services/stockService';
-import { goneMessage } from '../services/menuService';
+import { goneMessage, isMissing, shortGroup } from '../services/menuService';
 
 export interface ActiveOrder {
     id: string;
@@ -383,7 +383,11 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, fi
         if (isCartOpen) { setCheckoutStep(1); setStepError(null); }
     }, [isCartOpen]);
 
+    /** Sem estoque, ou com grupo obrigatório sem opções suficientes */
+    const isSoldOut = (product: Product) => sellLimit(availability, product.id) <= 0 || !!shortGroup(product);
+
     const openProductModal = (product: Product) => {
+        if (shortGroup(product)) { alert(`${product.name} está esgotado no momento.`); return; }
         if (stockLeft(product) <= 0) { alert(`${product.name}: não há mais unidades disponíveis.`); return; }
         setCustomizingProduct(product);
         setSelections({});
@@ -687,7 +691,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, fi
                                         <div
                                             key={product.id}
                                             onClick={() => company.status === 'open' ? openProductModal(product) : alert("Restaurante fechado no momento.")}
-                                            className={`bg-white p-4 rounded-xl border border-gray-100 flex gap-4 transition-all ${company.status === 'open' && sellLimit(availability, product.id) > 0 ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : 'opacity-60 cursor-not-allowed'}`}
+                                            className={`bg-white p-4 rounded-xl border border-gray-100 flex gap-4 transition-all ${company.status === 'open' && !isSoldOut(product) ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : 'opacity-60 cursor-not-allowed'}`}
                                         >
                                             <div className="flex-1 flex flex-col justify-between">
                                                 <div>
@@ -696,7 +700,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, fi
                                                 </div>
                                                 <div className="mt-2 flex items-center gap-2">
                                                     <span className="font-bold text-red-600">R$ {product.price.toFixed(2)}</span>
-                                                    {sellLimit(availability, product.id) <= 0 && <span className="text-xs font-bold bg-gray-800 text-white px-2 py-0.5 rounded">Esgotado</span>}
+                                                    {isSoldOut(product) && <span className="text-xs font-bold bg-gray-800 text-white px-2 py-0.5 rounded">Esgotado</span>}
                                                 </div>
                                             </div>
                                             {product.image && <img src={product.image} className="w-24 h-24 rounded-lg object-cover bg-gray-100 shrink-0" alt={product.name} />}
@@ -746,7 +750,7 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, fi
                                     </div>
                                     {g.options.map(o => {
                                         const isSelected = (selections[g.id] || []).some(s => s.id === o.id);
-                                        const soldOut = optionLeft(availability, products, cart, customizingProduct, o.name) <= 0;
+                                        const soldOut = isMissing(o) || optionLeft(availability, products, cart, customizingProduct, o.name) <= 0;
                                         return (
                                             <div
                                                 key={o.id}

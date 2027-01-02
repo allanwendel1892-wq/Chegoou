@@ -1930,7 +1930,7 @@ const App: React.FC = () => {
           }>
               <DigitalMenuView
                   company={publicMenuCompany}
-                  products={menuProducts.filter(p => p.companyId === publicMenuCompany.id)}
+                  products={products.filter(p => p.companyId === publicMenuCompany.id)}
                   findGoneItems={findGoneItems}
                   onPlaceOrder={handlePlaceOrder}
                   onTrackOrderByPhone={handleTrackByPhone}

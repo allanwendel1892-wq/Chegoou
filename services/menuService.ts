@@ -4,7 +4,7 @@ import { normalizeName } from './stockService';
 /**
  * Itens de grupo em falta (sabor, adicional, bebida do combo).
  * A trava é o isAvailable da opção, dentro de products.groups. Só `false` conta: opções antigas podem não ter o campo.
- * O cliente não vê o item; PDV e mesas mostram como "Em falta".
+ * Cardápio digital: aparece bloqueado, com "Esgotado". App do cliente e tablet da mesa: não aparece. PDV e mesas: "Em falta".
  */
 export const isMissing = (o?: Pick<ProductOption, 'isAvailable'> | null) => o?.isAvailable === false;
 

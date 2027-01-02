@@ -30,7 +30,7 @@ const MenuItemsModal: React.FC<Props> = ({ product, products, onToggle, onClose 
         <div className="fixed inset-0 !mt-0 z-[60] flex items-end sm:items-center justify-center bg-black/60 sm:p-4" onClick={onClose}>
             <div role="dialog" aria-modal="true" aria-label={`Itens de ${product.name}`} onClick={e => e.stopPropagation()} className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[90vh]">
                 <div className="p-5 border-b border-gray-200 flex items-start justify-between gap-3">
-                    <div className="min-w-0"><h2 className="text-xl font-bold text-gray-900 break-words">{product.name}</h2><p className="text-sm text-gray-600 mt-1">Desligue o que está em falta. O cliente deixa de ver na hora em que abrir o cardápio.</p></div>
+                    <div className="min-w-0"><h2 className="text-xl font-bold text-gray-900 break-words">{product.name}</h2><p className="text-sm text-gray-600 mt-1">Desligue o que está em falta. No cardápio digital ele aparece como esgotado.</p></div>
                     <button onClick={onClose} aria-label="Fechar" className="p-2 bg-gray-100 hover:bg-gray-200 rounded-full shrink-0"><X className="w-5 h-5" /></button>
                 </div>
                 {shared && (
@@ -39,7 +39,7 @@ const MenuItemsModal: React.FC<Props> = ({ product, products, onToggle, onClose 
                         Mudar também nos outros produtos com o mesmo item
                     </label>
                 )}
-                {short && <p role="status" className="mx-5 mt-4 text-sm font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-3">"{short.name}" ficou sem opções suficientes. Enquanto isso, o produto inteiro não aparece para o cliente.</p>}
+                {short && <p role="status" className="mx-5 mt-4 text-sm font-bold text-amber-900 bg-amber-50 border border-amber-300 rounded-lg p-3">"{short.name}" ficou sem opções suficientes. Enquanto isso, o cliente não consegue pedir este produto.</p>}
                 <div className="overflow-y-auto px-5 pb-5">
                     {(product.groups || []).map((g, i) => (
                         <div key={g.id || i} className="mt-5">
