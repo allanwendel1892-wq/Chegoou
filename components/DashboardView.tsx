@@ -19,6 +19,8 @@ import {
 } from 'recharts';
 import { supabase } from '../services/supabaseClient';
 import TeamTimes from './TeamTimes';
+import DeadlineReport from './DeadlineReport';
+import { AlarmClock, Trophy } from 'lucide-react';
 
 /* ============================== CONFIG ============================== */
 
@@ -315,11 +317,13 @@ function getRange(p: string, today: string): { start: string | null; end: string
 
 /* ============================== COMPONENTE ============================== */
 
-type Tab = 'resumo' | 'tempos' | 'produtos' | 'horarios' | 'bairros' | 'clientes';
+type Tab = 'resumo' | 'tempos' | 'atrasos' | 'entregadores' | 'produtos' | 'horarios' | 'bairros' | 'clientes';
 
 const TABS: { id: Tab; label: string; icon: any }[] = [
   { id: 'resumo', label: 'Resumo & Tendência', icon: Activity },
   { id: 'tempos', label: 'Cozinha x Entrega', icon: Bike },
+  { id: 'atrasos', label: 'Atrasos', icon: AlarmClock },
+  { id: 'entregadores', label: 'Entregadores', icon: Trophy },
   { id: 'produtos', label: 'Produtos & Sabores', icon: Package },
   { id: 'horarios', label: 'Horários de Pico', icon: Clock },
   { id: 'bairros', label: 'Bairros', icon: MapPin },
@@ -334,6 +338,7 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId, managerPin }) 
   const [error, setError] = useState('');
 
   const [tab, setTab] = useState<Tab>('resumo');
+  const ownPeriod = ['tempos', 'atrasos', 'entregadores'].includes(tab); // abas com período próprio
   const [periodo, setPeriodo] = useState('30d');
   const [metodo, setMetodo] = useState('all');
   const [bairro, setBairro] = useState('all');
@@ -729,12 +734,12 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId, managerPin }) 
             <div className="p-2 bg-red-50 rounded-lg"><Activity className="w-6 h-6 text-red-600" /></div>
             <div>
               <h2 className="text-2xl font-bold text-gray-800">Painel Analítico</h2>
-              <p className={`text-xs text-gray-500 ${tab === 'tempos' ? 'hidden' : ''}`}>
+              <p className={`text-xs text-gray-500 ${ownPeriod ? 'hidden' : ''}`}>
                 {range.start ? `${fmtDate(range.start)} a ${fmtDate(range.end)}` : 'Todo o histórico'} · {num(cur.count)} pedidos válidos
               </p>
             </div>
           </div>
-          <div className={`flex-wrap items-center gap-3 ${tab === 'tempos' ? 'hidden' : 'flex'}`}>
+          <div className={`flex-wrap items-center gap-3 ${ownPeriod ? 'hidden' : 'flex'}`}>
             <Filter className="w-4 h-4 text-gray-400" />
             <Select value={periodo} onChange={setPeriodo} icon={Calendar}>
               {PERIODOS.map(p => <option key={p.v} value={p.v}>{p.l}</option>)}
@@ -770,6 +775,8 @@ const DashboardView: React.FC<DashboardViewProps> = ({ companyId, managerPin }) 
       </div>
 
       {tab === 'tempos' && <TeamTimes companyId={companyId} managerPin={managerPin} />}
+      {tab === 'atrasos' && <DeadlineReport key="atrasos" companyId={companyId} mode="delays" />}
+      {tab === 'entregadores' && <DeadlineReport key="entregadores" companyId={companyId} mode="couriers" />}
 
       {/* ============ RESUMO ============ */}
       {tab === 'resumo' && (

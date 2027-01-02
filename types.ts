@@ -243,4 +243,8 @@ export interface Order {
   dispatchSkipped?: boolean;
   /** Adiantar na cozinha: pedidos que vão sair junto com este */
   rushWith?: string | null;
+  /** Estimativa de saída que valia quando o pedido chegou */
+  promisedMinutes?: number | null;
+  /** Minutos da loja até o cliente, pelas ruas */
+  travelMinutes?: number | null;
 }

@@ -4,7 +4,7 @@ import { Company, Order } from '../types';
 import { supabase } from '../services/supabaseClient';
 import { isMissingSql } from '../services/salonService';
 import { notifyCustomerWhatsApp } from '../services/notifyService';
-import { Point, findAddress, isDeliveryOrder, orderPoint, routeLine, travelMinutes } from '../services/mapsService';
+import { Point, findAddress, isDeliveryOrder, orderPoint, routeLine, travelMinutes, useTravelTimes } from '../services/mapsService';
 import { MAX_ORDERS, STOP_MINUTES, TURNAROUND, planTrips, simulate } from '../services/dispatchPlan';
 import { prepTimeMinutes } from '../services/salonService';
 import { Metric, OrderTime, average, businessDay, businessDayStart, fetchTimes, formatMinutes, useTodayTimes } from '../services/timesService';
@@ -161,7 +161,8 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const idleFor = (c: QueueCourier) => c.status === 'available' && c.queuedAt ? minutesSince(Date.parse(c.queuedAt)) : 0;
     const manualCourier = couriers.find(c => c.id === courierId);
     const team = [...(manualCourier ? [{ id: manualCourier.id, at: 0, idle: idleFor(manualCourier) }] : []), ...[...queue, ...returning, ...out].filter(c => c !== manualCourier).map(c => ({ id: c.id, at: waitFor(c), idle: idleFor(c) }))];
-    const trips = planTrips(active.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped && isReady(o), node: nodeOf(o.id), eta: cookLeft(o), readyFor: isReady(o) ? minutesSince(readySince(o)) : 0, left: ceiling - minutesSince(queuedMs(o)) })), times?.minutes || [[0]], team, !late);
+    const trips = planTrips(active.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped && isReady(o), node: nodeOf(o.id), eta: cookLeft(o), readyFor: isReady(o) ? minutesSince(readySince(o)) : 0, left: (o.promisedMinutes || ceiling) - minutesSince(queuedMs(o)) })), times?.minutes || [[0]], team, !late);
+    useTravelTimes(orders, board?.store || null);
     const plan = trips[0] || null;
     const chosen = manualCourier || couriers.find(c => c.id === plan?.courier) || queue[0] || returning[0];
 
@@ -369,7 +370,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                                         <input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggle(o.id)} className="w-5 h-5 accent-red-600 shrink-0" />
                                         <span className="min-w-0 flex-1 break-words"><b className="text-gray-900">{shortId(o)}</b> <span className="text-gray-700">{district(o)}</span>{o.dispatchSkipped && isReady(o) && <span className="block text-xs font-bold text-amber-800">Já ficou para trás uma vez</span>}</span>
                                         <span className={`text-xs font-bold shrink-0 ${isReady(o) ? 'text-green-700' : 'text-blue-800'}`}>{isReady(o) ? 'Pronto' : 'Em preparo'}</span>
-                                        <span className={`tabular-nums shrink-0 ${minutesSince(queuedMs(o)) >= ceiling ? 'font-bold text-red-700' : 'text-gray-600'}`}>{Math.round(minutesSince(queuedMs(o)))} min</span>
+                                        <span className={`tabular-nums shrink-0 ${minutesSince(queuedMs(o)) >= (o.promisedMinutes || ceiling) ? 'font-bold text-red-700' : 'text-gray-600'}`}>{Math.round(minutesSince(queuedMs(o)))} min</span>
                                     </label>
                                 ))}
                             </div>

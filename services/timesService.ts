@@ -45,10 +45,15 @@ export const formatMinutes = (m: number | null) => {
     return r >= 60 ? `${Math.floor(r / 60)}h ${String(r % 60).padStart(2, '0')}min` : `${r} min`;
 };
 
-/** Média da cozinha nos últimos 10 pedidos prontos (até 2 horas atrás), arredondada para cima de 5 em 5. */
+/**
+ * Sugestão para a estimativa de saída, que é o prazo até o cliente receber: média do tempo geral das
+ * últimas 10 entregas (até 2 horas atrás), arredondada para cima de 5 em 5. Sem 3 entregas, usa todos os pedidos.
+ */
 export const suggestPrepTime = (list: OrderTime[], now = Date.now()) => {
-    const recent = list.filter(o => o.ready && now - Date.parse(o.ready) <= 2 * HOUR).sort((a, b) => Date.parse(b.ready!) - Date.parse(a.ready!)).slice(0, 10);
-    const { avg, count } = average(recent, 'kitchen');
+    const recent = (only: (o: OrderTime) => boolean) => average(list.filter(o => only(o) && o.ready && o.total !== null && now - Date.parse(o.ready) <= 2 * HOUR)
+        .sort((a, b) => Date.parse(b.ready!) - Date.parse(a.ready!)).slice(0, 10), 'total');
+    const delivery = recent(o => o.kind === 'delivery');
+    const { avg, count } = delivery.count >= 3 ? delivery : recent(() => true);
     return avg === null || count < 3 ? null : { minutes: Math.max(5, Math.ceil(avg / 5) * 5), count };
 };
 

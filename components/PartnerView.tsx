@@ -24,7 +24,8 @@ import CashFlowView from './CashFlowView';
 import InventoryView from './InventoryView';
 import ProductStockSection from './ProductStockSection';
 import { ProductStockForm, blankStockForm, buildStockArgs, formatQty, loadStockForm, saveStockForm, useStockAvailability } from '../services/stockService';
-import { LOCATION_LABEL, isDeliveryOrder, useOrderLocations } from '../services/mapsService';
+import { Level, deadline } from '../services/deadlineService';
+import { LOCATION_LABEL, isDeliveryOrder, useOrderLocations, useTravelTimes } from '../services/mapsService';
 import { printViaBrowser } from '../services/printService';
 
 type PaymentKind = 'cash' | 'pix' | 'card';
@@ -145,6 +146,8 @@ interface OrderCardProps {
   status: Order['status'];
   orderChats: ChatMessage[];
   products: Product[];
+  /** Estimativa de saída do restaurante, para pedidos sem prazo gravado */
+  estimate: number;
   onClickOrder: (order: Order) => void;
   onDrop: (orderId: string, status: Order['status']) => void;
   onOpenChat: (orderId: string) => void;
@@ -171,6 +174,8 @@ const areOrderCardPropsEqual = (prev: OrderCardProps, next: OrderCardProps) => {
           prev.order.paymentStatus !== next.order.paymentStatus ||
           prev.order.deliveryAddress !== next.order.deliveryAddress ||
           prev.order.locationSource !== next.order.locationSource ||
+          prev.order.promisedMinutes !== next.order.promisedMinutes ||
+          prev.order.travelMinutes !== next.order.travelMinutes ||
           prev.order.rushWith !== next.order.rushWith ||
           prev.order.courierDeliveredAt !== next.order.courierDeliveredAt ||
           prev.order.timestamp !== next.order.timestamp ||
@@ -191,7 +196,7 @@ const areOrderCardPropsEqual = (prev: OrderCardProps, next: OrderCardProps) => {
           return false;
       }
   }
-  return prev.status === next.status && prev.products === next.products;
+  return prev.status === next.status && prev.products === next.products && prev.estimate === next.estimate;
 };
 
 // Formato já processado que o JSX consome diretamente, sem recalcular
@@ -212,7 +217,7 @@ interface FormattedOrderItem {
   note?: string;
 }
 
-const OrderCard = React.memo(function OrderCard({ order, status, orderChats, products, onClickOrder, onDrop, onOpenChat, onPrintOrder, onToggleDeliveryMethod, onTogglePayment, onChangePaymentMethod }: OrderCardProps) {
+const OrderCard = React.memo(function OrderCard({ order, status, orderChats, products, estimate, onClickOrder, onDrop, onOpenChat, onPrintOrder, onToggleDeliveryMethod, onTogglePayment, onChangePaymentMethod }: OrderCardProps) {
   const hasMessages = orderChats.length > 0;
   const lastMsg = hasMessages ? orderChats[orderChats.length - 1] : null;
   const hasUnread = lastMsg?.senderRole === 'client';
@@ -295,6 +300,7 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
               </div>
           )}
 
+          <DeadlineStrip order={order} estimate={estimate} />
           <div className="flex justify-between items-start mb-2">
               <span className="font-bold text-gray-900 group-hover:text-red-600 transition-colors flex items-center gap-1.5">
                   {table ? `Mesa ${(order as any).tableNumber}` : `#${order.id.slice(-4)}`}
@@ -559,6 +565,17 @@ const OrderCard = React.memo(function OrderCard({ order, status, orderChats, pro
   );
 }, areOrderCardPropsEqual);
 
+const DEADLINE_STYLE: Record<Level, string> = { ok: 'bg-green-600 text-white', soon: 'bg-amber-300 text-amber-950', late: 'bg-red-600 text-white' };
+
+/** Faixa do prazo no topo do cartão. Tem relógio próprio: o resto do cartão não redesenha. */
+const DeadlineStrip: React.FC<{ order: Order; estimate: number }> = ({ order, estimate }) => {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => { const t = setInterval(() => setNow(Date.now()), 15000); return () => clearInterval(t); }, []);
+  const d = deadline({ ...(order as any), isRound: isRound(order) }, estimate, Math.max(now, Date.now()));
+  if (!d) return null;
+  return <p className={`-mx-4 -mt-4 mb-3 px-4 py-1.5 text-sm font-bold flex items-center gap-1.5 ${DEADLINE_STYLE[d.level]}`}>{d.level === 'ok' ? <Clock className="w-4 h-4 shrink-0" /> : <AlertTriangle className="w-4 h-4 shrink-0" />} {d.text}</p>;
+};
+
 const MOBILE_STAGES = [
   { id: 'waiting_payment', label: 'Pagar' }, { id: 'pending', label: 'Novos' }, { id: 'preparing', label: 'Preparo' }, { id: 'ready', label: 'Prontos' },
   { id: 'delivering', label: 'Na rua' }, { id: 'delivered', label: 'Concluídos' }, { id: 'cancelled', label: 'Cancelados' },
@@ -572,6 +589,9 @@ interface KanbanColumnProps {
   isLast?: boolean;
   /** Etapa escolhida no celular, onde só uma coluna aparece por vez */
   mobileActive?: boolean;
+  estimate: number;
+  /** Quantos desta etapa já passaram ou vão passar do prazo */
+  late?: number;
   onClickOrder: (order: Order) => void;
   onDrop: (orderId: string, status: Order['status']) => void;
   chats: Record<string, ChatMessage[]>;
@@ -585,7 +605,7 @@ interface KanbanColumnProps {
 
 const EMPTY_CHATS: ChatMessage[] = [];
 
-const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, items, color, isLast, mobileActive, onClickOrder, onDrop, chats, onOpenChat, onPrintOrder, products, onToggleDeliveryMethod, onTogglePayment, onChangePaymentMethod }) => {
+const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, items, color, isLast, mobileActive, estimate, late = 0, onClickOrder, onDrop, chats, onOpenChat, onPrintOrder, products, onToggleDeliveryMethod, onTogglePayment, onChangePaymentMethod }) => {
   const [isOver, setIsOver] = useState(false);
 
   const handleDragOver = useCallback((e: React.DragEvent) => {
@@ -619,7 +639,10 @@ const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, i
     >
       <div className="hidden md:flex p-4 justify-between items-center border-b border-gray-100 shrink-0">
         <h3 className="font-bold text-gray-700 truncate pr-2">{title}</h3>
-        <span className="bg-white px-2 py-1 rounded-lg text-xs font-bold text-gray-500 shadow-sm shrink-0">{items.length}</span>
+        <span className="flex items-center gap-1.5 shrink-0">
+            {late > 0 && <span className="bg-red-600 text-white px-2 py-1 rounded-lg text-xs font-bold">{late} {late === 1 ? 'atrasado' : 'atrasados'}</span>}
+            <span className="bg-white px-2 py-1 rounded-lg text-xs font-bold text-gray-500 shadow-sm">{items.length}</span>
+        </span>
       </div>
       <div className="flex-1 md:overflow-y-auto md:p-3 space-y-3">
           {items.map(order => (
@@ -629,6 +652,7 @@ const KanbanColumn: React.FC<KanbanColumnProps> = React.memo(({ title, status, i
                   status={status}
                   orderChats={chats[order.id] || EMPTY_CHATS}
                   products={products}
+                  estimate={estimate}
                   onClickOrder={onClickOrder}
                   onDrop={onDrop}
                   onOpenChat={onOpenChat}
@@ -1136,15 +1160,16 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       all.forEach(o => { if (o.status !== 'delivered' && o.status !== 'cancelled') seen.add(o.id); });
       const list = all
           .filter(o => (o.status !== 'delivered' && o.status !== 'cancelled') || seen.has(o.id))
-          .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+          .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime()); // o mais antigo em cima: é o próximo a resolver
       return {
           waiting_payment: list.filter(o => o.status === 'waiting_payment'),
           pending: list.filter(o => o.status === 'pending'),
           preparing: list.filter(o => o.status === 'preparing'),
           ready: list.filter(o => o.status === 'ready' || o.status === 'waiting_courier'),
           delivering: list.filter(o => o.status === 'delivering'),
-          delivered: list.filter(o => o.status === 'delivered'),
-          cancelled: list.filter(o => o.status === 'cancelled')
+          // encerrados: o último em cima
+          delivered: list.filter(o => o.status === 'delivered').reverse(),
+          cancelled: list.filter(o => o.status === 'cancelled').reverse()
       };
   }, [orders, rounds]);
   // Handlers estáveis (useCallback com deps vazias, pois usam apenas setters de estado)
@@ -2073,6 +2098,12 @@ const PartnerView: React.FC<PartnerViewProps> = ({
 
   // O modal de despacho já abre com o próximo da fila
   const { board: courierBoard } = useDispatchBoard(company.id, accountSecret, view === ViewState.ORDERS);
+  useTravelTimes(orders, courierBoard?.store || null);
+  const estimate = prepTimeMinutes(company);
+  const [clock, setClock] = useState(Date.now());
+  useEffect(() => { if (view !== ViewState.ORDERS) return; const t = setInterval(() => setClock(Date.now()), 30000); return () => clearInterval(t); }, [view]);
+  const lateIn = (id: typeof MOBILE_STAGES[number]['id']) => ['pending', 'preparing', 'ready', 'delivering'].includes(id)
+      ? groupedOrders[id].filter(o => !o.courierDeliveredAt && !(isRound(o) && id === 'ready') && deadline({ ...(o as any), isRound: isRound(o) }, estimate, Math.max(clock, Date.now()))?.level === 'late' && !(id === 'ready' && !isDeliveryOrder(o))).length : 0;
   const nextCourierRef = useRef('');
   nextCourierRef.current = courierBoard?.couriers.find(c => c.status === 'available')?.id || '';
 
@@ -2963,13 +2994,14 @@ delete updated.mapLink;
                         </div>
                         <div className="grid grid-cols-4 gap-2 mt-4" role="group" aria-label="Etapa dos pedidos">
                             {MOBILE_STAGES.map(({ id, label }) => {
-                                const count = groupedOrders[id].length, active = mobileStage === id;
+                                const count = groupedOrders[id].length, active = mobileStage === id, late = lateIn(id);
                                 const waiting = id === 'pending' && count > 0;
                                 return (
                                     <button key={id} onClick={() => setMobileStage(id)} aria-pressed={active}
                                         className={`rounded-xl border px-1 py-2 text-center ${active ? 'bg-gray-900 border-gray-900 text-white' : waiting ? 'bg-red-50 border-red-300 text-red-800' : 'bg-white border-gray-200 text-gray-700'}`}>
                                         <span className="block text-lg font-bold leading-tight tabular-nums">{count}</span>
                                         <span className="block text-xs font-medium truncate">{label}</span>
+                                        {late > 0 && <span className="block mt-1 mx-1 rounded bg-red-600 text-white text-[11px] font-bold">{late} atras.</span>}
                                     </button>
                                 );
                             })}
@@ -3012,7 +3044,7 @@ delete updated.mapLink;
                                          </button>
                                      </div>
                                      {prepSuggestion && prepSuggestion.minutes !== prepTimeMinutes(company, 0) && (
-                                         <button onClick={() => handleSaveEstimativa(prepSuggestion.minutes)} disabled={savingEstimativa} title={`Média da cozinha nos últimos ${prepSuggestion.count} pedidos prontos`}
+                                         <button onClick={() => handleSaveEstimativa(prepSuggestion.minutes)} disabled={savingEstimativa} title={`Média do tempo geral dos últimos ${prepSuggestion.count} pedidos, até chegar ao cliente`}
                                              className="mt-1.5 w-full px-2 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold hover:bg-amber-200 disabled:opacity-50">
                                              Usar sugestão: {prepSuggestion.minutes} min
                                          </button>
@@ -3048,6 +3080,8 @@ delete updated.mapLink;
                                  title="Aguardando Pagamento" 
                                 status="waiting_payment" 
                                 mobileActive={mobileStage === 'waiting_payment'}
+                                estimate={estimate}
+                                late={lateIn('waiting_payment')}
                                 items={groupedOrders.waiting_payment} 
                                 color="border-yellow-200"
                                 onClickOrder={handleSetEditingOrder}
@@ -3064,6 +3098,8 @@ delete updated.mapLink;
                                  title="Pendentes" 
                                 status="pending" 
                                 mobileActive={mobileStage === 'pending'}
+                                estimate={estimate}
+                                late={lateIn('pending')}
                                 items={groupedOrders.pending} 
                                 color="border-orange-200"
                                 onClickOrder={handleSetEditingOrder}
@@ -3080,6 +3116,8 @@ delete updated.mapLink;
                                 title="Em Preparo" 
                                  status="preparing" 
                                 mobileActive={mobileStage === 'preparing'}
+                                estimate={estimate}
+                                late={lateIn('preparing')}
                                 items={groupedOrders.preparing} 
                                 color="border-blue-200"
                                  onClickOrder={handleSetEditingOrder}
@@ -3096,6 +3134,8 @@ delete updated.mapLink;
                                 title="Pronto" 
                                  status="ready" 
                                 mobileActive={mobileStage === 'ready'}
+                                estimate={estimate}
+                                late={lateIn('ready')}
                                 items={groupedOrders.ready} 
                                 color="border-green-200"
                                 onClickOrder={handleSetEditingOrder}
@@ -3112,6 +3152,8 @@ delete updated.mapLink;
                                  title="Em Entrega" 
                                 status="delivering" 
                                 mobileActive={mobileStage === 'delivering'}
+                                estimate={estimate}
+                                late={lateIn('delivering')}
                                 items={groupedOrders.delivering} 
                                  color="border-purple-200"
                                 onClickOrder={handleSetEditingOrder}
@@ -3128,6 +3170,8 @@ delete updated.mapLink;
                                  title="Concluídos" 
                                 status="delivered" 
                                 mobileActive={mobileStage === 'delivered'}
+                                estimate={estimate}
+                                late={lateIn('delivered')}
                                 items={groupedOrders.delivered} 
                                  color="border-gray-200"
                                 onClickOrder={handleSetEditingOrder}
@@ -3144,6 +3188,8 @@ delete updated.mapLink;
                                 title="Cancelados" 
                                  status="cancelled" 
                                 mobileActive={mobileStage === 'cancelled'}
+                                estimate={estimate}
+                                late={lateIn('cancelled')}
                                 items={groupedOrders.cancelled} 
                                 color="border-red-200"
                                  isLast

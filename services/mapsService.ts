@@ -158,3 +158,22 @@ export const guideRoute = async (points: Point[]): Promise<Guide | null> => {
         return { line: points.map(p => [p.lng, p.lat]), minutes: d / 25 * 60, meters: d * 1000, next: 0, text: '', turn: 'straight' };
     }
 };
+
+/** Grava em cada entrega aberta o tempo de rua da loja até o cliente, para o prazo no Kanban e os relatórios. */
+export const useTravelTimes = (orders: Order[], store: Point | null) => {
+    const retry = useRef(new Map<string, number>());
+    const busy = useRef(false);
+    useEffect(() => {
+        if (!store || busy.current) return;
+        const keyOf = (o: Order) => `${o.id}@${o.deliveryLat},${o.deliveryLng}`;
+        // travelMinutes === undefined: o SQL ainda não foi executado
+        const list = orders.filter(o => o.travelMinutes === null && OPEN.includes(o.status) && isDeliveryOrder(o) && orderPoint(o, store) && (retry.current.get(keyOf(o)) ?? 0) <= Date.now()).slice(0, 20);
+        if (!list.length) return;
+        busy.current = true;
+        list.forEach(o => retry.current.set(keyOf(o), Date.now() + 60000));
+        (async () => {
+            const { minutes, exact } = await travelMinutes([store, ...list.map(o => orderPoint(o, store)!)]);
+            if (exact) await Promise.all(list.map((o, i) => supabase.from('orders').update({ travelMinutes: Math.round(minutes[0][i + 1] * 10) / 10 }).eq('id', o.id).is('travelMinutes', null)));
+        })().catch(e => console.warn('Tempo de rua não gravado:', e)).finally(() => { busy.current = false; });
+    }, [orders, store?.lat, store?.lng]);
+};
