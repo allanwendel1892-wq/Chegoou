@@ -5,9 +5,9 @@ import { supabase } from '../services/supabaseClient';
 import { isMissingSql } from '../services/salonService';
 import { notifyCustomerWhatsApp } from '../services/notifyService';
 import { Point, findAddress, isDeliveryOrder, orderPoint, routeLine, travelMinutes } from '../services/mapsService';
-import { MAX_ORDERS, planTrips, simulate } from '../services/dispatchPlan';
+import { MAX_ORDERS, STOP_MINUTES, TURNAROUND, planTrips, simulate } from '../services/dispatchPlan';
 import { prepTimeMinutes } from '../services/salonService';
-import { suggestPrepTime, useTodayTimes } from '../services/timesService';
+import { Metric, OrderTime, average, businessDay, businessDayStart, fetchTimes, formatMinutes, useTodayTimes } from '../services/timesService';
 import type { MapPin } from './RouteMap';
 
 const RouteMap = lazy(() => import('./RouteMap'));
@@ -62,12 +62,40 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const active = useMemo(() => deliveries.filter(o => isReady(o) || o.status === 'preparing').sort((a, b) => queuedMs(a) - queuedMs(b)), [deliveries]);
     const ready = active.filter(isReady);
 
-    // Quanto falta para cada um ficar pronto: média da cozinha hoje, ou a estimativa de saída configurada
+    // Os quatro tempos: a estimativa do restaurante é o teto; as médias vêm do controle "Tempo médio hoje".
+    // Com menos de 3 pedidos hoje, usa os últimos 7 dias
     const [now, setNow] = useState(Date.now());
     useEffect(() => { const t = setInterval(() => setNow(Date.now()), 20000); return () => clearInterval(t); }, []);
-    const { times: kitchen } = useTodayTimes(company.id, active.map(o => o.id + o.status).join(), true);
-    const prep = suggestPrepTime(kitchen)?.minutes ?? prepTimeMinutes(company, 30);
-    const cookLeft = (o: Order) => isReady(o) ? 0 : Math.max(3, Math.round(prep - (now - queuedMs(o)) / 60000));
+    const { times: today } = useTodayTimes(company.id, active.map(o => o.id + o.status).join(), true);
+    const [week, setWeek] = useState<OrderTime[]>([]);
+    useEffect(() => {
+        let gone = false;
+        const start = businessDayStart(businessDay(Date.now()));
+        fetchTimes(company.id, start - 7 * 86400000, start).then(list => { if (!gone) setWeek(list); }).catch(() => { /* segue só com as de hoje */ });
+        return () => { gone = true; };
+    }, [company.id]);
+    const ceiling = prepTimeMinutes(company);
+    const means = useMemo(() => {
+        const of = (metric: Metric) => {
+            const a = average(today, metric);
+            if (a.count >= 3) return { value: a.avg, today: true };
+            const b = average(week, metric);
+            return { value: b.count >= 3 ? b.avg : null, today: false };
+        };
+        // o ritmo da cozinha muda na noite: valem os 10 últimos prontos
+        const recent = average(today.filter(o => o.ready).sort((a, b) => Date.parse(b.ready!) - Date.parse(a.ready!)).slice(0, 10), 'kitchen');
+        return { kitchen: recent.count >= 3 ? { value: recent.avg, today: true } : of('kitchen'), delivery: of('delivery'), route: of('route'), total: of('total') };
+    }, [today, week]);
+    const late = means.total.today && means.total.value !== null && means.total.value > ceiling;
+    const kitchen = means.kitchen.value ?? ceiling * 0.5;
+    const minutesSince = (at: number) => Math.max(0, (now - at) / 60000);
+    /** Hora em que chegou + média da cozinha. Passou um pouco: está saindo. Passou muito: não dá para contar com ele. */
+    const cookLeft = (o: Order) => {
+        if (isReady(o)) return 0;
+        const left = Math.ceil(kitchen - minutesSince(queuedMs(o)));
+        return left >= 1 ? left : left > -5 ? 2 : 6;
+    };
+    const readySince = (o: Order) => Date.parse((o as any).kitchenReadyAt || o.readyAt || '') || now;
 
     // Sem posição válida no cadastro, procura o endereço da loja
     const needsStore = !!board && !board.store;
@@ -77,7 +105,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
 
     const couriers = board?.couriers || [];
     const queue = couriers.filter(c => c.status === 'available');
-    const returning = couriers.filter(c => c.status === 'returning').sort((a, b) => (eta[a.id] ?? 999) - (eta[b.id] ?? 999));
+    const returning = couriers.filter(c => c.status === 'returning').sort((a, b) => (eta[a.id] ?? Infinity) - (eta[b.id] ?? Infinity));
     const out = couriers.filter(c => c.status === 'out');
     const off = couriers.filter(c => c.status === 'off');
 
@@ -98,11 +126,42 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const times = travel?.key === travelKey ? travel : null;
     const nodeOf = (id: string) => { const i = times ? times.ids.indexOf(id) : -1; return i < 0 ? null : i + 1; };
 
+    // Em quantos minutos volta quem está na rua ou voltando: pela posição; sem ela, pela hora da saída
+    const stopsOf = (c: QueueCourier) => deliveries.filter(o => o.courierId === c.id && o.status === 'delivering' && !o.courierDeliveredAt).sort((a, b) => (a.tripStop ?? 99) - (b.tripStop ?? 99)).slice(0, 4);
+    const away = [...out, ...returning].slice(0, 8).map(c => {
+        const stops = stopsOf(c), places = stops.map(o => orderPoint(o, store)).filter((p): p is Point => !!p);
+        const fresh = c.lat !== null && c.lng !== null && (c.positionAge ?? Infinity) <= FRESH ? { lat: c.lat!, lng: c.lng! } : null;
+        const left = Math.min(...stops.map(o => Date.parse((o as any).dispatchedAt || '') || now), now);
+        return { id: c.id, returning: c.status === 'returning', stops: stops.length, places, fresh, left };
+    });
+    const awayKey = storeKey + '|' + away.map(a => `${a.id}:${a.stops}:${a.fresh ? `${a.fresh.lat.toFixed(3)},${a.fresh.lng.toFixed(3)}` : a.left}:${a.places.map(p => `${p.lat},${p.lng}`).join(';')}`).join('|');
+    useEffect(() => {
+        if (!store || !away.length) { setEta({}); return; }
+        let gone = false;
+        const at = Date.now();
+        Promise.all(away.map(async a => {
+            if (!a.fresh && (a.returning || a.places.length < a.stops)) return [a.id, null] as const;
+            const points = [a.fresh || store, ...a.places, store];
+            const { minutes } = await travelMinutes(points);
+            const road = points.slice(1).reduce((sum, _, n) => sum + minutes[n][n + 1], 0) + a.places.length * STOP_MINUTES;
+            return [a.id, { until: (a.fresh ? at : a.left) + road * 60000 }] as const;
+        })).then(list => { if (!gone) setEta(Object.fromEntries(list.filter(x => x[1]).map(x => [x[0], x[1]!.until]))); });
+        return () => { gone = true; };
+    }, [awayKey]);
+    const backIn = (c: QueueCourier): number => {
+        if (eta[c.id]) return Math.max(1, Math.round((eta[c.id] - now) / 60000));
+        if (c.status === 'returning') return 5;
+        // sem posição nem endereço: média de rua por entrega
+        const a = away.find(x => x.id === c.id), street = means.route.value ?? (means.delivery.value ?? 20) * 0.6;
+        return Math.max(3, Math.round(street * 1.5 * Math.max(1, a?.stops || 1) - minutesSince(a?.left ?? now)));
+    };
+
     // Próximas saídas. Entregador escolhido na mão vai primeiro
-    const waitFor = (c: QueueCourier) => c.status === 'returning' ? eta[c.id] ?? 5 : 0;
+    const waitFor = (c: QueueCourier) => c.status === 'available' ? 0 : backIn(c) + TURNAROUND;
+    const idleFor = (c: QueueCourier) => c.status === 'available' && c.queuedAt ? minutesSince(Date.parse(c.queuedAt)) : 0;
     const manualCourier = couriers.find(c => c.id === courierId);
-    const team = [...(manualCourier ? [{ id: manualCourier.id, at: 0 }] : []), ...[...queue, ...returning].filter(c => c !== manualCourier).map(c => ({ id: c.id, at: waitFor(c) }))];
-    const trips = planTrips(active.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped && isReady(o), node: nodeOf(o.id), eta: cookLeft(o) })), times?.minutes || [[0]], team);
+    const team = [...(manualCourier ? [{ id: manualCourier.id, at: 0, idle: idleFor(manualCourier) }] : []), ...[...queue, ...returning, ...out].filter(c => c !== manualCourier).map(c => ({ id: c.id, at: waitFor(c), idle: idleFor(c) }))];
+    const trips = planTrips(active.map(o => ({ id: o.id, skipped: !!o.dispatchSkipped && isReady(o), node: nodeOf(o.id), eta: cookLeft(o), readyFor: isReady(o) ? minutesSince(readySince(o)) : 0, left: ceiling - minutesSince(queuedMs(o)) })), times?.minutes || [[0]], team, !late);
     const plan = trips[0] || null;
     const chosen = manualCourier || couriers.find(c => c.id === plan?.courier) || queue[0] || returning[0];
 
@@ -110,7 +169,9 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
     const chosenOrders = selected.map(id => active.find(o => o.id === id)!).filter(Boolean);
     const cookingIn = chosenOrders.filter(o => !isReady(o));
     const readyIn = chosenOrders.filter(isReady);
-    const leaveIn = Math.max(0, ...chosenOrders.map(cookLeft));
+    const onStreet = chosen?.status === 'out' && !manualCourier;   // ninguém livre: o primeiro a voltar
+    const leaveIn = Math.max(0, chosen && !manualCourier ? waitFor(chosen) : 0, ...chosenOrders.map(cookLeft));
+    const cookIn = Math.max(0, ...chosenOrders.map(cookLeft));
     const located = chosenOrders.every(o => nodeOf(o.id) !== null);
     const trip = times && chosenOrders.length && located ? simulate(chosenOrders.map(o => nodeOf(o.id)!), times.minutes) : null;
     const points = chosenOrders.map(o => orderPoint(o, store)).filter((p): p is Point => !!p);
@@ -122,16 +183,6 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
         routeLine([store, ...points, store]).then(l => { if (!gone) setLine(l); });
         return () => { gone = true; };
     }, [lineKey]);
-
-    // Quem chega primeiro
-    const comingKey = returning.map(c => `${c.id}@${c.lat?.toFixed(3)},${c.lng?.toFixed(3)}`).join('|');
-    useEffect(() => {
-        const list = returning.filter(c => c.lat !== null && c.lng !== null && (c.positionAge ?? Infinity) <= FRESH).slice(0, 15);
-        if (!store || !list.length) { setEta({}); return; }
-        let gone = false;
-        travelMinutes([store, ...list.map(c => ({ lat: c.lat!, lng: c.lng! }))]).then(r => { if (!gone) setEta(Object.fromEntries(list.map((c, i) => [c.id, Math.max(1, Math.round(r.minutes[i + 1][0]))]))); });
-        return () => { gone = true; };
-    }, [comingKey, storeKey]);
 
     const pins: MapPin[] = useMemo(() => [
         ...(store ? [{ id: 'loja', ...store, label: 'Loja', title: company.name, kind: 'store' as const }] : []),
@@ -227,6 +278,15 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
             {error && <p role="alert" className="text-sm font-bold text-red-700 bg-red-50 border border-red-200 rounded-xl p-3">Sem atualizar: {error}</p>}
             {message && <p role="status" className={`text-sm font-bold rounded-xl p-3 border ${message.ok ? 'text-green-800 bg-green-50 border-green-200' : 'text-red-700 bg-red-50 border-red-200'}`}>{message.text}</p>}
 
+            <section className={`${card} px-4 py-3`} aria-label="Tempos usados nas sugestões">
+                <dl className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+                    {[['Estimativa (máximo)', ceiling, true], ['Cozinha', means.kitchen.value, means.kitchen.today], ['Entrega', means.delivery.value, means.delivery.today], ['Geral', means.total.value, means.total.today]].map(([label, value, isToday]: any, i) => (
+                        <div key={label}><dt className="text-xs text-gray-600">{label}{i > 0 && value !== null && (isToday ? ', hoje' : ', 7 dias')}</dt><dd className={`text-lg font-bold ${i === 3 && late ? 'text-red-700' : 'text-gray-900'}`}>{formatMinutes(value)}</dd></div>
+                    ))}
+                </dl>
+                {late && <p className="text-sm text-red-800 font-bold mt-2">O tempo geral passou da estimativa. As sugestões só juntam pedidos já prontos. Se a estimativa não é mais real, ajuste no Kanban.</p>}
+            </section>
+
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,420px)_minmax(0,1fr)]">
                 {/* Próxima saída */}
                 <section className={`${card} p-4 xl:order-2`}>
@@ -239,17 +299,17 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                                     {[...queue, ...returning, ...out, ...off].map(c => <option key={c.id} value={c.id}>{c.name}{c.status === 'available' ? ` (${queue.indexOf(c) + 1}º da fila)` : c.status === 'returning' ? ' (voltando)' : c.status === 'out' ? ' (na rua)' : ' (fora do turno)'}</option>)}
                                 </select>
                             </label>
-                            {chosen?.status === 'returning' && <p className="text-sm text-gray-700 mt-2">{eta[chosen.id] ? `Chega em cerca de ${eta[chosen.id]} min.` : 'Ainda está voltando.'}</p>}
+                            {chosen && !manualCourier && chosen.status !== 'available' && <p className="text-sm text-gray-700 mt-2">Ninguém livre na loja agora. {chosen.name.split(' ')[0]} {onStreet ? 'termina e volta' : 'chega'} em cerca de {backIn(chosen)} min.</p>}
 
                             {chosenOrders.length > 0 && (
                                 <div className={`mt-4 rounded-xl p-3 border ${cookingIn.length ? 'bg-blue-50 border-blue-200' : 'bg-green-50 border-green-200'}`}>
                                     <p className="font-bold text-gray-900">
-                                        {manual ? 'Sua escolha' : !cookingIn.length ? (chosenOrders.length > 1 ? `Pode sair agora com os ${chosenOrders.length}` : 'Pode sair agora')
+                                        {manual ? 'Sua escolha' : onStreet && chosenOrders.length > 1 ? 'Próxima viagem: levar juntos' : !cookingIn.length ? (onStreet ? 'Próxima viagem' : chosenOrders.length > 1 ? `Pode sair agora com os ${chosenOrders.length}` : 'Pode sair agora')
                                             : readyIn.length ? `Espere ${names(cookingIn)} e mande junto` : `Faça primeiro ${names(cookingIn)}`}
                                     </p>
                                     <p className="text-sm text-gray-700 mt-0.5">
-                                        {cookingIn.length ? `Fica${cookingIn.length > 1 ? 'm' : ''} pronto${cookingIn.length > 1 ? 's' : ''} em cerca de ${leaveIn} min.${chosenOrders.length > 1 ? ' Ficam no mesmo caminho.' : ''}`
-                                            : chosenOrders.length > 1 ? 'Ficam no mesmo caminho.' : active.length > 1 ? 'Os outros não compensam nesta viagem.' : 'É a única entrega no momento.'}
+                                        {cookingIn.length ? `Fica${cookingIn.length > 1 ? 'm' : ''} pronto${cookingIn.length > 1 ? 's' : ''} em cerca de ${cookIn} min.${chosenOrders.length > 1 ? ' Ficam no mesmo caminho.' : ''}`
+                                            : chosenOrders.length > 1 ? 'Ficam no mesmo caminho.' : active.length > 1 ? (late ? 'Os outros não ficam no caminho ou ainda estão em preparo.' : 'Os outros são longe, demoram na cozinha ou passariam da estimativa.') : 'É a única entrega no momento.'}
                                     </p>
                                 </div>
                             )}
@@ -282,11 +342,11 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                                 <div className="mt-4 space-y-2">
                                     {rushed ? <button onClick={() => rush(false)} disabled={busy} className="w-full py-3.5 rounded-xl border border-blue-300 bg-white text-blue-800 font-bold flex items-center justify-center gap-2 disabled:opacity-60"><ChefHat className="w-5 h-5" /> Cozinha avisada. Desfazer</button>
                                         : <button onClick={() => rush(true)} disabled={busy} className="w-full py-3.5 rounded-xl bg-blue-700 text-white font-bold hover:bg-blue-800 flex items-center justify-center gap-2 disabled:opacity-60"><ChefHat className="w-5 h-5" /> Adiantar {names(cookingIn)} na cozinha</button>}
-                                    {readyIn.length > 0 && <button onClick={() => setManual(readyIn.map(o => o.id))} className="w-full py-3 rounded-xl border border-gray-300 bg-white text-gray-800 font-bold">Sair agora só com {names(readyIn)}</button>}
+                                    {readyIn.length > 0 && !onStreet && <button onClick={() => setManual(readyIn.map(o => o.id))} className="w-full py-3 rounded-xl border border-gray-300 bg-white text-gray-800 font-bold">Sair agora só com {names(readyIn)}</button>}
                                 </div>
                             ) : (
-                                <button onClick={send} disabled={busy || !chosen || !chosenOrders.length} className="w-full mt-4 py-3.5 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 disabled:bg-gray-300 disabled:text-gray-600">
-                                    {busy ? 'Aguarde...' : !chosen ? 'Escolha um entregador' : `Confirmar saída de ${chosen.name.split(' ')[0]}`}
+                                <button onClick={send} disabled={busy || !chosen || !chosenOrders.length || onStreet} className="w-full mt-4 py-3.5 rounded-xl bg-red-600 text-white font-bold hover:bg-red-700 disabled:bg-gray-300 disabled:text-gray-600">
+                                    {busy ? 'Aguarde...' : !chosen ? 'Escolha um entregador' : onStreet ? `Aguardando ${chosen.name.split(' ')[0]} voltar` : `Confirmar saída de ${chosen.name.split(' ')[0]}`}
                                 </button>
                             )}
 
@@ -309,7 +369,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                                         <input type="checkbox" checked={selected.includes(o.id)} onChange={() => toggle(o.id)} className="w-5 h-5 accent-red-600 shrink-0" />
                                         <span className="min-w-0 flex-1 break-words"><b className="text-gray-900">{shortId(o)}</b> <span className="text-gray-700">{district(o)}</span>{o.dispatchSkipped && isReady(o) && <span className="block text-xs font-bold text-amber-800">Já ficou para trás uma vez</span>}</span>
                                         <span className={`text-xs font-bold shrink-0 ${isReady(o) ? 'text-green-700' : 'text-blue-800'}`}>{isReady(o) ? 'Pronto' : 'Em preparo'}</span>
-                                        <span className="text-gray-600 tabular-nums shrink-0">{Math.max(0, Math.round((now - queuedMs(o)) / 60000))} min</span>
+                                        <span className={`tabular-nums shrink-0 ${minutesSince(queuedMs(o)) >= ceiling ? 'font-bold text-red-700' : 'text-gray-600'}`}>{Math.round(minutesSince(queuedMs(o)))} min</span>
                                     </label>
                                 ))}
                             </div>
@@ -334,13 +394,13 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                     {returning.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Voltando</h4>}
                     {returning.map(c => (
                         <div key={c.id} className="flex items-center gap-2 py-3 border-b border-gray-100">
-                            <div className="flex-1 min-w-0"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{eta[c.id] ? `Chega em cerca de ${eta[c.id]} min` : c.positionAge === null ? 'Sem posição do celular' : `Última posição ${ago(c.positionAge)}`}</p></div>
+                            <div className="flex-1 min-w-0"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{eta[c.id] ? `Chega em cerca de ${backIn(c)} min` : c.positionAge === null ? 'Sem posição do celular' : `Última posição ${ago(c.positionAge)}`}</p></div>
                             <button disabled={busy} onClick={() => courierAction(c.id, 'arrive')} className={small}>Chegou</button>
                         </div>
                     ))}
                     {out.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Na rua</h4>}
                     {out.map(c => (
-                        <div key={c.id} className="py-3 border-b border-gray-100"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{outCount(c)}. {c.positionAge === null ? 'Sem posição do celular' : `Posição ${ago(c.positionAge)}`}</p></div>
+                        <div key={c.id} className="py-3 border-b border-gray-100"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{outCount(c)}, volta em cerca de {backIn(c)} min. {c.positionAge === null ? 'Sem posição do celular' : `Posição ${ago(c.positionAge)}`}</p></div>
                     ))}
                     {off.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Fora do turno</h4>}
                     {off.map(c => (
