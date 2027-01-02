@@ -288,9 +288,9 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                 {late && <p className="text-sm text-red-800 font-bold mt-2">O tempo geral passou do prazo de entrega. As sugestões só juntam pedidos já prontos. Se o prazo não é mais real, ajuste no Kanban.</p>}
             </section>
 
-            <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)] xl:grid-cols-[320px_minmax(0,420px)_minmax(0,1fr)]">
+            <div className="grid gap-4 lg:grid-cols-[minmax(0,2fr)_minmax(0,3fr)] lg:items-start">
                 {/* Próxima saída */}
-                <section className={`${card} p-4 xl:order-2`}>
+                <section className={`${card} p-4 lg:order-2`}>
                     <h3 className="font-bold text-gray-900 flex items-center gap-2"><Route className="w-5 h-5 text-red-600" /> Próxima saída</h3>
                     {!active.length ? <p className="text-sm text-gray-600 mt-3">Nenhuma entrega pronta ou em preparo.</p> : (
                         <>
@@ -379,7 +379,7 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                 </section>
 
                 {/* Fila */}
-                <section className={`${card} p-4 xl:order-1`}>
+                <section className={`${card} p-4 lg:order-1`}>
                     <h3 className="font-bold text-gray-900 flex items-center gap-2"><Bike className="w-5 h-5 text-red-600" /> Entregadores</h3>
                     {!couriers.length && <p className="text-sm text-gray-600 mt-3">Nenhum entregador vinculado. Vincule em Financeiro.</p>}
                     {couriers.length > 0 && !queue.length && <p className="text-sm text-gray-600 mt-3">Ninguém na fila. Quando o entregador chegar, toque em "Chegou".</p>}
@@ -404,14 +404,14 @@ const DispatchView: React.FC<{ company: Company; orders: Order[]; secret: string
                         <div key={c.id} className="py-3 border-b border-gray-100"><p className="font-bold text-gray-900 truncate">{c.name}</p><p className="text-xs text-gray-600">{outCount(c)}, volta em cerca de {backIn(c)} min. {c.positionAge === null ? 'Sem posição do celular' : `Posição ${ago(c.positionAge)}`}</p></div>
                     ))}
                     {off.length > 0 && <h4 className="text-sm font-bold text-gray-700 mt-4">Fora do turno</h4>}
-                    {off.map(c => (
+                    <div className="lg:max-h-60 lg:overflow-y-auto">{off.map(c => (
                         <div key={c.id} className="flex items-center gap-2 py-2.5 border-b border-gray-100"><p className="flex-1 text-gray-700 truncate">{c.name}</p><button disabled={busy} onClick={() => courierAction(c.id, 'arrive')} className={small}>Chegou</button></div>
-                    ))}
+                    ))}</div>
                 </section>
 
                 {/* Mapa */}
-                <section className={`${card} overflow-hidden lg:col-span-2 xl:col-span-1 xl:order-3`}>
-                    <div className="h-[420px] xl:h-[620px]">
+                <section className={`${card} overflow-hidden lg:col-span-2 lg:order-3`}>
+                    <div className="h-[420px] lg:h-[75vh] lg:min-h-[480px]">
                         <Suspense fallback={<div className="h-full flex items-center justify-center text-gray-600"><Loader2 className="w-6 h-6 animate-spin" /></div>}><RouteMap pins={pins} line={line} /></Suspense>
                     </div>
                     <p className="text-xs text-gray-600 p-3 flex items-center gap-1.5"><MapPin className="w-3.5 h-3.5 shrink-0" /> Vermelho: a próxima saída. Cinza: os outros, mais claro quando em preparo. Azul: entregadores, mais claro quando a posição é antiga.</p>

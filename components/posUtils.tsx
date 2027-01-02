@@ -1,3 +1,4 @@
+import { isMissing } from '../services/menuService';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { X, Camera, CheckCircle, AlertCircle } from 'lucide-react';
 import QuantityStepper from './QuantityStepper';
@@ -180,19 +181,21 @@ export const ProductOptionsModal: React.FC<ProductOptionsModalProps> = ({ produc
                             <div className="divide-y divide-gray-100">
                                 {group.options.map((opt: any, oIdx: number) => {
                                     const isSelected = current.some(c => c.name === opt.name && c.groupIndex === idx);
+                                    const missing = isMissing(opt);
                                     return (
-                                        <label key={oIdx} className={`flex items-center justify-between p-4 cursor-pointer transition-colors ${isSelected ? 'bg-red-50/50' : 'hover:bg-gray-50'}`}>
+                                        <label key={oIdx} className={`flex items-center justify-between p-4 transition-colors ${missing ? 'bg-gray-100 cursor-not-allowed' : isSelected ? 'bg-red-50/50 cursor-pointer' : 'hover:bg-gray-50 cursor-pointer'}`}>
                                             <div className="flex items-center gap-3">
                                                 <input
                                                     type={group.max === 1 ? 'radio' : 'checkbox'}
                                                     name={`opt-group-${idx}`}
                                                     checked={isSelected}
+                                                    disabled={missing}
                                                     onChange={e => toggle(group, idx, opt, e.target.checked)}
                                                     className={`w-5 h-5 text-red-600 border-gray-300 focus:ring-red-500 ${group.max === 1 ? 'rounded-full' : 'rounded'}`}
                                                 />
                                                 <span className="text-sm font-medium text-gray-800">{opt.name}{opt.description && <span className="block text-xs text-gray-500">{opt.description}</span>}</span>
                                             </div>
-                                            {opt.price
+                                            {missing ? <span className="text-xs font-bold text-red-700 shrink-0">Em falta</span> : opt.price
                                                 ? <span className="text-sm text-gray-500 font-medium">+ R$ {opt.price.toFixed(2)}</span>
                                                 : <span className="text-xs text-gray-400 bg-gray-100 px-2 py-0.5 rounded">Grátis</span>}
                                         </label>

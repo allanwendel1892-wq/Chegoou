@@ -4,6 +4,7 @@ import { Search, MapPin, Star, ShoppingBag, Plus, CreditCard, ChevronRight, Cloc
 import { prepTimeLabel, prepTimeMinutes } from '../services/salonService';
 import QuantityStepper from './QuantityStepper';
 import { optionLeft, sellLimit, unitsLeft, useStockAvailability } from '../services/stockService';
+import { goneMessage } from '../services/menuService';
 
 declare global {
   interface Window {
@@ -17,6 +18,7 @@ interface ClientViewProps {
   products: Product[];
   orders: Order[];
   coupons: Coupon[];
+  findGoneItems?: (cart: any[]) => Promise<string[]>;
   onPlaceOrder: (items: any[], companyId: string, total: number, deliveryMethod: 'delivery' | 'pickup', serviceFee: number, deliveryFee: number, subtotal: number, paymentMethod: 'cash' | 'card' | 'pix', changeFor?: number, couponCode?: string, discountAmount?: number) => Promise<boolean>;
   onLogout: () => void;
   onUpdateUser: (user: User) => void;
@@ -70,7 +72,7 @@ const CATEGORIES = [
 ];
 
 const ClientView: React.FC<ClientViewProps> = ({ 
-    user, companies, products, orders, coupons, onPlaceOrder, onLogout, onUpdateUser,
+    user, companies, products, orders, coupons, findGoneItems, onPlaceOrder, onLogout, onUpdateUser,
     chats, onSendMessage, onAddAddress, onRemoveAddress, onAddCard, onRemoveCard,
     onCancelOrder
 }) => {
@@ -291,6 +293,8 @@ const ClientView: React.FC<ClientViewProps> = ({
           if (changeForValue < finalTotal) { alert("Troco deve ser maior que o total."); return; }
       }
       setIsProcessingPayment(true);
+      const gone = await findGoneItems?.(cart) || [];
+      if (gone.length) { setIsProcessingPayment(false); alert(goneMessage(gone)); return; }
       const success = await onPlaceOrder(cart, cart[0].product.companyId, finalTotal, deliveryMethod, serviceFeeValue, activeDeliveryFee, productTotal, paymentMethod, changeForValue, appliedCoupon?.code, discountAmount); 
       setIsProcessingPayment(false);
       refreshStock();
@@ -407,10 +411,10 @@ const ClientView: React.FC<ClientViewProps> = ({
                          </div>
                     </div>
                     <div className="mt-8 space-y-8">
-                        {Array.from(new Set(products.filter(p=>p.companyId===selectedCompany.id).map(p=>p.category))).map(cat => (
+                        {Array.from(new Set(products.filter(p=>p.companyId===selectedCompany.id && p.isAvailable !== false).map(p=>p.category))).map(cat => (
                             <div key={cat}><h2 className="text-xl font-bold mb-4 text-gray-800">{cat}</h2>
                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    {products.filter(p => p.companyId === selectedCompany.id && p.category === cat).map(product => (
+                                    {products.filter(p => p.companyId === selectedCompany.id && p.category === cat && p.isAvailable !== false).map(product => (
                                         <div key={product.id} className={`bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-4 transition-all ${sellLimit(availability, product.id) > 0 ? 'cursor-pointer hover:shadow-md active:scale-[0.99]' : 'opacity-60'}`} onClick={() => openProductModal(product)}>
                                             <div className="flex-1"><h3 className="font-bold text-gray-800">{product.name}</h3><p className="text-xs text-gray-500 mt-1 line-clamp-2">{product.description}</p><div className="mt-2 font-medium text-brand">R$ {product.price.toFixed(2)}{sellLimit(availability, product.id) <= 0 && <span className="ml-2 text-xs font-bold bg-gray-800 text-white px-2 py-0.5 rounded">Esgotado</span>}</div></div>
                                             {product.image && <img src={product.image} className="w-24 h-24 rounded-lg object-cover bg-gray-100" />}

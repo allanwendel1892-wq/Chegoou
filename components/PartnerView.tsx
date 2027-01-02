@@ -7,6 +7,8 @@ import { notifyCustomerWhatsApp, notifyStatusChange } from '../services/notifySe
 import { SalonRound, isRound, prepTimeMinutes, roundToOrder, useSalonRounds } from '../services/salonService';
 import CashierView, { CashierPinSettings } from './CashierView';
 import CallAlerts from './CallAlerts';
+import MenuItemsModal from './MenuItemsModal';
+import { isMissing, missingItems, withOption } from '../services/menuService';
 import DispatchView, { useDispatchBoard } from './DispatchView';
 import { ScreensaverSettings } from './Screensaver';
 import { average, formatMinutes, suggestPrepTime, useTodayTimes } from '../services/timesService';
@@ -39,6 +41,9 @@ interface PartnerViewProps {
   updateCompany: (data: Partial<Company>) => void;
   onAddProduct: (product: Product) => Promise<boolean>;
   onUpdateProduct: (product: Product) => Promise<boolean>; 
+  onSetProductAvailable: (productId: string, available: boolean) => Promise<boolean>;
+  /** Trava de um item de grupo, pelo nome, nos produtos informados */
+  onSetOptionAvailable: (name: string, available: boolean, productIds: string[]) => Promise<boolean>;
   onDeleteProduct: (productId: string) => void;
   onLogout: () => void;
   chats: Record<string, ChatMessage[]>;
@@ -1113,7 +1118,7 @@ const ChatPanel: React.FC<ChatPanelProps> = ({ orderId, messages, onSend, onClos
 const PRODUCT_FIELD_CLS = 'w-full bg-gray-50 border border-gray-200 rounded-xl px-4 py-3 lg:py-2.5 mt-1 text-base lg:text-sm focus:ring-2 focus:ring-red-500 outline-none';
 
 const PartnerView: React.FC<PartnerViewProps> = ({ 
-    company, orders, products, updateOrderStatus, updateCompany, onAddProduct, onUpdateProduct, onDeleteProduct, onLogout,
+    company, orders, products, updateOrderStatus, updateCompany, onAddProduct, onUpdateProduct, onSetProductAvailable, onSetOptionAvailable, onDeleteProduct, onLogout,
     chats, onSendMessage, onUpdateFullOrder, onDeleteOrder, onTogglePayment, onChangePaymentMethod, accountSecret = ''
 }) => {
   const [view, setView] = useState<ViewState>(company.adminPin ? ViewState.POS : ViewState.DASHBOARD);
@@ -2191,6 +2196,17 @@ const PartnerView: React.FC<PartnerViewProps> = ({
       const groups = [...(newProduct.groups || [])];
       groups[groupIndex].options[optionIndex] = { ...groups[groupIndex].options[optionIndex], [field]: value };
       setNewProduct(prev => ({ ...prev, groups }));
+  };
+
+  // --- ITENS DE GRUPO EM FALTA ---
+  const [itemsProductId, setItemsProductId] = useState<string | null>(null);
+  const itemsProduct = products.find(p => p.id === itemsProductId);
+  const missing = useMemo(() => missingItems(products), [products]);
+  const toggleOption = async (name: string, available: boolean, ids: string[]) => {
+      const ok = await onSetOptionAvailable(name, available, ids);
+      // Produto aberto na edição: acompanha, senão o "Atualizar Produto" desfaz a trava
+      if (editingProductId && ids.includes(editingProductId)) setNewProduct(prev => ({ ...prev, groups: withOption(prev.groups, name, available) }));
+      return ok;
   };
 
   const handleEditProduct = (product: Product) => {
@@ -3355,7 +3371,11 @@ delete updated.mapLink;
                                                     <input className="flex-1 min-w-0 text-base lg:text-sm border rounded-lg px-3 py-2" placeholder="Opção (Ex: Calabresa)" value={opt.name} onChange={e => updateOption(idx, oIdx, 'name', e.target.value)} />
                                                     <input className="w-24 text-base lg:text-sm border rounded-lg px-3 py-2" placeholder="R$" type="number" inputMode="decimal" step="0.01" value={Number.isNaN(opt.price as any) ? '' : opt.price} onChange={e => updateOption(idx, oIdx, 'price', parseFloat(e.target.value))} />
                                                 </div>
-                                                <div className="flex justify-end items-center">
+                                                <div className="flex justify-between items-center">
+                                                    <label className="flex items-center gap-2 py-2 text-sm text-gray-700 cursor-pointer">
+                                                        <input type="checkbox" checked={!isMissing(opt)} onChange={e => updateOption(idx, oIdx, 'isAvailable', e.target.checked)} className="w-5 h-5 accent-red-600" />
+                                                        {isMissing(opt) ? <b className="text-red-700">Em falta</b> : 'Disponível'}
+                                                    </label>
                                                     <button
                                                         onClick={() => { const g = [...(newProduct.groups || [])]; g[idx] = { ...g[idx], options: g[idx].options.filter((_, i) => i !== oIdx) }; setNewProduct({...newProduct, groups: g}); }}
                                                         className="text-xs text-gray-500 hover:text-red-600 px-2 py-2 flex items-center gap-1"
@@ -3414,6 +3434,21 @@ delete updated.mapLink;
                             </div>
                         </div>
 
+                        {missing.length > 0 && (
+                            <section className="bg-amber-50 border border-amber-300 rounded-xl p-4" aria-label="Itens em falta">
+                                <h3 className="font-bold text-amber-950">Em falta agora</h3>
+                                <ul className="mt-1 divide-y divide-amber-200">
+                                    {missing.map(m => (
+                                        <li key={m.name} className="flex items-center justify-between gap-3 py-2">
+                                            <span className="min-w-0 text-sm text-amber-950 break-words"><b>{m.name}</b>, em {m.ids.length > 2 ? `${m.ids.length} produtos` : m.ids.map(id => products.find(p => p.id === id)?.name).join(' e ')}</span>
+                                            <button onClick={async () => { if (!await toggleOption(m.name, true, m.ids)) alert('Não foi possível salvar. Tente de novo.'); }} className="shrink-0 px-3 py-2 rounded-lg bg-white border border-amber-400 text-sm font-bold text-amber-950 hover:bg-amber-100">Voltar a vender</button>
+                                        </li>
+                                    ))}
+                                </ul>
+                            </section>
+                        )}
+                        {itemsProduct && <MenuItemsModal product={itemsProduct} products={products} onToggle={toggleOption} onClose={() => setItemsProductId(null)} />}
+
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             {products.map(product => (
                                 <div key={product.id} className="bg-white p-4 rounded-xl shadow-sm border border-gray-100 flex gap-4 hover:shadow-md transition-shadow">
@@ -3428,7 +3463,7 @@ delete updated.mapLink;
                     type="checkbox" 
                     className="sr-only peer"
                     checked={product.isAvailable !== false}
-                    onChange={() => onUpdateProduct({ ...product, isAvailable: !product.isAvailable })}
+                    onChange={async () => { if (!await onSetProductAvailable(product.id, product.isAvailable === false)) alert('Não foi possível salvar. Tente de novo.'); }}
                 />
                 <div className="w-9 h-5 bg-gray-200 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-500"></div>
             </label>
@@ -3466,6 +3501,10 @@ delete updated.mapLink;
             </button>
          </div>
     </div>
+    {(product.groups || []).some(g => (g.options || []).length > 0) && (() => {
+        const out = product.groups.reduce((n, g) => n + (g.options || []).filter(isMissing).length, 0);
+        return <button onClick={() => setItemsProductId(product.id)} className={`mt-3 w-full px-3 py-2 rounded-lg border text-sm font-bold ${out ? 'border-amber-400 bg-amber-50 text-amber-950' : 'border-gray-300 text-gray-800 hover:bg-gray-50'}`}>{out ? `${out} em falta` : 'Itens do grupo'}</button>;
+    })()}
 </div>
                                  </div>
                             ))}

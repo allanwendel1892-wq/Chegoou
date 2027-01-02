@@ -12,6 +12,7 @@ import { supabase } from '../services/supabaseClient';
 import { prepTimeLabel } from '../services/salonService';
 import QuantityStepper from './QuantityStepper';
 import { optionLeft, sellLimit, unitsLeft, useStockAvailability } from '../services/stockService';
+import { goneMessage } from '../services/menuService';
 
 export interface ActiveOrder {
     id: string;
@@ -27,6 +28,8 @@ export interface ActiveOrder {
 interface DigitalMenuViewProps {
     company: Company;
     products: Product[];
+    /** Itens da sacola que acabaram desde que o cardápio foi aberto */
+    findGoneItems?: (cart: any[]) => Promise<string[]>;
     onPlaceOrder: (
         items: any[],
         companyId: string,
@@ -112,7 +115,7 @@ const ORDER_STATUS_FLOW = [
     { key: 'out_for_delivery', label: 'Em Rota', icon: Bike }
 ];
 
-const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, onPlaceOrder, onTrackOrderByPhone, onTrackOrderById }) => {
+const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, findGoneItems, onPlaceOrder, onTrackOrderByPhone, onTrackOrderById }) => {
     const [cart, setCart] = useState<{ product: Product, quantity: number, selectedOptions?: { groupName: string, optionName: string, price: number }[], finalPrice: number }[]>([]);
     const [isCartOpen, setIsCartOpen] = useState(false);
     const [checkoutStep, setCheckoutStep] = useState(1);
@@ -470,6 +473,9 @@ const DigitalMenuView: React.FC<DigitalMenuViewProps> = ({ company, products, on
 
         setIsProcessing(true);
         setStepError(null);
+
+        const gone = await findGoneItems?.(cart) || [];
+        if (gone.length) { setIsProcessing(false); setCheckoutStep(1); setStepError(goneMessage(gone)); return; }
 
         const guestData = {
             name: `${customerName.trim()} (Cardápio Digital)`,

@@ -43,6 +43,7 @@ const PanelScreen = lazy(() => import('./components/StaffScreens').then(m => ({ 
 import { supabase } from './services/supabaseClient';
 import { PaymentService } from './services/paymentService';
 import { cartUsage, fetchAvailability, normalizeName, sellLimit } from './services/stockService';
+import { customerMenu, goneFromMenu, withOption } from './services/menuService';
 import { 
     Loader2, 
     AlertCircle, 
@@ -350,6 +351,7 @@ const App: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
+  const menuProducts = useMemo(() => customerMenu(products), [products]); // sem os itens em falta
   const [orders, setOrders] = useState<Order[]>([]);
   const [coupons, setCoupons] = useState<Coupon[]>([]);
   const [withdrawals, setWithdrawals] = useState<WithdrawalRequest[]>([]);
@@ -1753,6 +1755,47 @@ const App: React.FC = () => {
   };
 
   /**
+   * Trava do produto: grava só a disponibilidade, para não devolver grupos antigos por cima dos itens em falta
+   */
+  const handleSetProductAvailable = async (productId: string, isAvailable: boolean): Promise<boolean> => {
+      const { data, error } = await supabase.from('products').update({ isAvailable }).eq('id', productId).select('id');
+      if (error || !data?.length) { console.error("Erro ao mudar a disponibilidade:", error); return false; }
+      setProducts(prev => prev.map(p => p.id === productId ? { ...p, isAvailable } : p));
+      return true;
+  };
+
+  /**
+   * Trava de um item de grupo (sabor, adicional). Parte do que está no banco, porque outro aparelho pode ter mudado.
+   */
+  const handleSetOptionAvailable = async (name: string, available: boolean, productIds: string[]): Promise<boolean> => {
+      const { data, error } = await supabase.from('products').select('id, groups').in('id', productIds);
+      if (error || !data?.length) { console.error("Erro ao ler os grupos:", error); return false; }
+      const results = await Promise.all(data.map(row =>
+          supabase.from('products').update({ groups: withOption(row.groups, name, available) }).eq('id', row.id).select('id')));
+      const saved = data.filter((_, i) => !results[i].error && results[i].data?.length).map(row => String(row.id));
+      setProducts(prev => prev.map(p => saved.includes(String(p.id)) ? { ...p, groups: withOption(p.groups, name, available) } : p));
+      return saved.length === productIds.length;
+  };
+
+  /**
+   * Antes de fechar o pedido do cliente: o que acabou desde que ele abriu o cardápio. Sem resposta do banco, não trava a venda.
+   */
+  const findGoneItems = async (cart: any[]): Promise<string[]> => {
+      const companyId = cart[0]?.product?.companyId;
+      if (!companyId) return [];
+      try {
+          const { data, error } = await withTimeout(Promise.resolve(supabase.from('products').select('*').eq('companyId', companyId)), 5000);
+          if (error || !data?.length) return [];
+          const gone = goneFromMenu(data as Product[], cart.map(i => ({ productId: i.product.id, productName: i.product.name, options: i.selectedOptions || [] })));
+          if (gone.length) {
+              const fresh = await enrichProductsWithIngredients(data as Product[]);
+              setProducts(prev => [...prev.filter(p => String(p.companyId) !== String(companyId)), ...fresh]);
+          }
+          return gone;
+      } catch { return []; }
+  };
+
+  /**
    * Remove produto do cardápio
    */
   const handleDeleteProduct = async (productId: string) => {
@@ -1887,7 +1930,8 @@ const App: React.FC = () => {
           }>
               <DigitalMenuView
                   company={publicMenuCompany}
-                  products={products.filter(p => p.companyId === publicMenuCompany.id)}
+                  products={menuProducts.filter(p => p.companyId === publicMenuCompany.id)}
+                  findGoneItems={findGoneItems}
                   onPlaceOrder={handlePlaceOrder}
                   onTrackOrderByPhone={handleTrackByPhone}
                   onTrackOrderById={handleTrackOrderById}
@@ -2037,6 +2081,8 @@ const App: React.FC = () => {
                 updateCompany={(data) => handleUpdateCompany(myCompany.id, data)}
                 onAddProduct={handleAddProduct}
                 onUpdateProduct={handleUpdateProduct} 
+                onSetProductAvailable={handleSetProductAvailable}
+                onSetOptionAvailable={handleSetOptionAvailable}
                 onDeleteProduct={handleDeleteProduct} 
                 onLogout={handleLogout}
                 chats={chats}
@@ -2066,7 +2112,8 @@ const App: React.FC = () => {
         ViewToRender = <ClientView 
             user={currentUser} 
             companies={companies} 
-            products={products}
+            products={menuProducts}
+            findGoneItems={findGoneItems}
             onPlaceOrder={handlePlaceOrder}
             onLogout={handleLogout}
             orders={orders} 
@@ -2107,7 +2154,7 @@ const App: React.FC = () => {
 const loadTableProducts = async (companyId: string): Promise<Product[]> => {
     const { data, error } = await supabase.from('products').select('*').eq('companyId', companyId);
     if (error) throw error;
-    return enrichProductsWithIngredients(data || []);
+    return customerMenu(await enrichProductsWithIngredients(data || []));
 };
 
 /** O tablet da mesa (/mesa/:loja/:mesa) não usa login nem carrega nada do painel. */

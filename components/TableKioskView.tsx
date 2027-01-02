@@ -4,6 +4,7 @@ import { Product } from '../types';
 import { supabase } from '../services/supabaseClient';
 import { cartUsage, sellLimit, useStockAvailability } from '../services/stockService';
 import { ROUND_LABEL, SalonCall, SalonRound, callStaff, isMissingSql, money, newId, prepTimeLabel, round2, useRoundDraft } from '../services/salonService';
+import { goneFromMenu, goneMessage } from '../services/menuService';
 import { ProductOptionsModal, processGroupedOptions, useWakeLock } from './posUtils';
 import { Screensaver, ScreensaverConfig, loadScreensaver } from './Screensaver';
 
@@ -133,6 +134,10 @@ const TableKioskView: React.FC<Props> = ({ companyId, tableId, loadProducts }) =
         if (!state.customerName && !name.trim()) { setAskName(true); document.getElementById('table-customer')?.focus(); return; }
         setSending(true);
         try {
+            // Confere o que acabou depois que o cliente montou o pedido; sem resposta, não trava a venda
+            const { data: fresh } = await supabase.from('products').select('id, isAvailable, groups').eq('companyId', companyId);
+            const gone = goneFromMenu((fresh || []) as Product[], draft.items.map(i => ({ productId: i.productId, productName: i.productName, options: i.selectedOptions || [] })));
+            if (gone.length) { alert(goneMessage(gone)); loadMenu(); return; }
             if (!state.customerName) await saveName(name.trim());
             lastTab.current = await draft.send({ companyId, tableId, tabId: null, source: 'tablet' });
             setSent(true);
